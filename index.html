@@ -259,6 +259,10 @@ details.point p{margin-top:6px;font-size:14px}
 .unit.now:not(.grp){border-left:4px solid var(--mark);background:var(--mark-soft)}
 .actions.stick{position:sticky;bottom:0;z-index:2;background:var(--sheet);border-top:1px solid var(--line);margin:0 -22px -20px;padding:10px 22px calc(12px + env(safe-area-inset-bottom))}
 @media (max-width:560px){.actions.stick{margin:0 -16px -18px;padding:10px 16px calc(12px + env(safe-area-inset-bottom))}}
+.tag.firm{display:inline-flex;align-items:center;gap:6px}
+.firmbar{display:inline-block;width:44px;height:5px;border-radius:3px;background:var(--line);overflow:hidden}
+.firmbar i{display:block;height:100%;background:currentColor}
+.tag.firm.st-done .firmbar{background:rgba(255,255,255,.35)}
 body{margin:0}
 </style>
 </head>
@@ -678,7 +682,7 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 window.addEventListener("pagehide", () => flushTime(true));
 
 /* 正解なら次の間隔へ進め、間違えたら翌日からやり直す。同じ日の2回目以降は予定を動かさない */
-function srsRecord(qid, ok, kind) {
+function srsRecord(qid, ok, kind, secs) {
   const t = today(), cur = SRS.map[qid];
   if (cur && cur.last === t) return false;
   const stage = cur ? cur.stage : 0;
@@ -690,7 +694,7 @@ function srsRecord(qid, ok, kind) {
     reviews: (cur ? cur.reviews : 0) + (isRev ? 1 : 0),
     remembered: (cur ? cur.remembered : 0) + (isRev && ok ? 1 : 0),
     forgot: (cur ? cur.forgot : 0) + (isRev && !ok ? 1 : 0),
-    hist: (cur && cur.hist ? cur.hist.slice(-19) : []).concat([{d: t, ok, k: isRev ? "review" : "learn"}])
+    hist: (cur && cur.hist ? cur.hist.slice(-19) : []).concat([Object.assign({d: t, ok, k: isRev ? "review" : "learn"}, secs != null ? {s: secs} : {})])
   };
   srsWrite(qid);
   return true;
@@ -776,13 +780,13 @@ function grammarNav(units) {
   const groups = [];
   units.forEach(u => { let g = groups[groups.length - 1]; if (!g || g.base !== u.base) { g = {base: u.base, list: []}; groups.push(g); } g.list.push(u); });
   return groups.map((g, i) => { const a = g.list[0];
-    const now = g.base === nextBase, allDone = g.list.every(u => doneState(u).st === "done");
+    const now = g.base === nextBase, allDone = g.list.every(u => firmState(u).st === "done");
     return `<div class="unit grp${allDone ? " st-done" : ""}${now ? " now" : ""}"${now ? ` id="now"` : ""}>
         <span class="no">${allDone ? "✓" : pad(i + 1)}</span>
         <span class="t">${esc(a.title)}${now ? ` <span class="tag nowtag">次はここ</span>` : ""}</span>
         <span class="p">${esc(a.point.split("。")[0])}。</span>
-        <span class="sets">${g.list.map(u => { const d = doneState(u);
-          return `<a class="setlink st-${d.st}" href="#${u.id}"><b>${d.st === "done" ? "✓ " : ""}セット${u.set}</b><span>${d.st === "done" ? "解き終えた" : d.st === "part" ? `途中 ${d.n}/${u.qs.length}` : `未着手・${u.qs.length}問`}</span></a>`; }).join("")}</span>
+        <span class="sets">${g.list.map(u => { const f = firmState(u);
+          return `<a class="setlink st-${f.st}" href="#${u.id}"><b>${f.st === "done" ? "✓ " : ""}セット${u.set}</b><span>${f.st === "none" ? `未着手・${f.total}問` : `定着 ${f.n}/${f.total}${f.weak ? `・苦手 ${f.weak}` : ""}`}</span></a>`; }).join("")}</span>
       </div>`; }).join("");
 }
 /* 解き終えた単元・途中の単元・まだの単元を見分けられるように、状態ごとに印と色を変える */
@@ -790,19 +794,37 @@ function doneState(u) {
   const n = u.qs.filter(q => SRS.map[q.id]).length;
   return {n, st: n >= u.qs.length ? "done" : n ? "part" : "none"};
 }
-const STATE_TAG = (d, total, unit) => d.st === "done" ? `<span class="tag st-done">✓ 解き終えた</span>`
-  : d.st === "part" ? `<span class="tag st-part">途中 ${d.n}/${total}</span>` : `<span class="tag">未着手・${total}${unit}</span>`;
+/* 定着：何回も解いて、何回も瞬殺できている問題。解いた3回以上で、そのうち8割以上を即答できていれば定着、
+   半分以上を間違えていれば苦手（遅いが正解はどちらでもない）。即答＝単語は「思い出せた」、文法は20秒以内の正解（秒数の記録がない古い回は正解なら即答とみなす）。
+   回数は日ごとに1回（同じ日の解き直しは数えない）、直近20回まで */
+const FIRM_MIN = 3, FIRM_RATE = 0.8, WEAK_RATE = 0.5, QUICK_SECS = 20;
+function firmOf(id) {
+  const x = SRS.map[id], h = x && x.hist ? x.hist : [];
+  if (h.length < FIRM_MIN) return x ? "try" : "none";
+  const quick = h.filter(e => e.ok && (e.s == null || e.s <= QUICK_SECS)).length / h.length;
+  const miss = h.filter(e => !e.ok).length / h.length;
+  return quick >= FIRM_RATE ? "firm" : miss >= WEAK_RATE ? "weak" : "try";
+}
+const isFirm = id => firmOf(id) === "firm";
+function firmState(u) {
+  const total = u.qs.length, ks = u.qs.map(q => firmOf(q.id));
+  const n = ks.filter(k => k === "firm").length, weak = ks.filter(k => k === "weak").length, touched = ks.filter(k => k !== "none").length;
+  return {n, weak, total, pct: Math.round(n / total * 100), st: n >= total ? "done" : touched ? "part" : "none"};
+}
+const firmBar = f => `<span class="firmbar" aria-hidden="true"><i style="width:${f.pct}%"></i></span>`;
+const STATE_TAG = (f, unit) => f.st === "none" ? `<span class="tag">未着手・${f.total}${unit}</span>`
+  : `<span class="tag firm st-${f.st}">${firmBar(f)}定着 ${f.n}/${f.total}${unit}${f.weak ? `・苦手 ${f.weak}` : ""}</span>`;
 function vocabNav(units) {
   const nextId = SRS.state === "loading" ? null : (units.find(u => doneState(u).st !== "done") || {}).id;
   return units.map((u, i) => {
-    const d = doneState(u), now = u.id === nextId;
+    const f = firmState(u), now = u.id === nextId;
     const head = i === 0 || units[i - 1].lv !== u.lv ? `<h2 class="sec">${esc(u.lv)}</h2>` : "";
     return `${head}
-      <a class="unit st-${d.st}${now ? " now" : ""}" href="#${u.id}"${now ? ` id="now"` : ""}>
-        <span class="no">${d.st === "done" ? "✓" : pad(i + 1)}</span>
+      <a class="unit st-${f.st}${now ? " now" : ""}" href="#${u.id}"${now ? ` id="now"` : ""}>
+        <span class="no">${f.st === "done" ? "✓" : pad(i + 1)}</span>
         <span class="t">${esc(u.title)}${now ? ` <span class="tag nowtag">次はここ</span>` : ""}</span>
         <span class="p">${esc(u.point.split("。")[0])}。</span>
-        <span class="meta">${STATE_TAG(d, u.qs.length, "語")}</span>
+        <span class="meta">${STATE_TAG(f, "語")}</span>
       </a>`; }).join("");
 }
 function syncLine() {
@@ -850,8 +872,11 @@ function progressPanel() {
     const rate = i.rate >= 10 ? Math.round(i.rate) : Math.round(i.rate * 10) / 10;
     body = `解いた ${i.learned} / ${i.total}${u}（${Math.floor(i.learned / i.total * 100)}%）・直近${i.win}日のペース：1日 ${rate}${u}`;
   }
+  const fu = DATA.filter(x => x.d === mode && (mode !== "grammar" || x.set === "A")).flatMap(x => x.qs);
+  const firmN = fu.filter(q => isFirm(q.id)).length, weakN = fu.filter(q => firmOf(q.id) === "weak").length;
+  const firmLine = i.learned ? `<p class="saved">定着 ${firmN} / ${fu.length}${u}（${Math.floor(firmN / fu.length * 100)}%）${weakN ? `・苦手 ${weakN}${u}` : ""}。定着は3回以上解いて8割以上を${mode === "vocab" ? "すぐ思い出せた" : "20秒以内に正解できた"}もの、苦手は半分以上を間違えているものです。</p>` : "";
   const note = i.learned && !i.done ? `<p class="saved">「完了」は、すべて最初の1回ずつ解き終えることです（復習は別）。${i.span < 3 ? "始めたばかりなので、日がたつと目安の精度が上がります。" : ""}</p>` : "";
-  return `<section class="progress"><div style="display:grid;gap:4px"><b>${esc(head)}</b>${body ? `<p class="saved">${esc(body)}</p>` : ""}${note}${gramPosLine()}</div></section>`;
+  return `<section class="progress"><div style="display:grid;gap:4px"><b>${esc(head)}</b>${body ? `<p class="saved">${esc(body)}</p>` : ""}${firmLine}${note}${gramPosLine()}</div></section>`;
 }
 
 function reviewPanel() {
@@ -1135,7 +1160,7 @@ function check(gaveUp, pick) {
   }
   const secs = Math.round((Date.now() - S.qStart) / 1000);
   const prev = SRS.map[q.id] ? Object.assign({}, SRS.map[q.id]) : null;
-  const counted = S.mode !== "retry" && SRS.state === "ready" ? srsRecord(q.id, ok, S.mode) : false;
+  const counted = S.mode !== "retry" && SRS.state === "ready" ? srsRecord(q.id, ok, S.mode, q.t === "choice" ? secs : null) : false;
   S.res[S.pos] = {ok, given: gaveUp ? "" : g, self: false, secs, counted, prev};
   S.phase = "checked";
   const fb = document.getElementById("fb");
