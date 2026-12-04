@@ -551,22 +551,20 @@ async function doFlush() {
 }
 window.addEventListener("online", () => { if (token()) flush().catch(() => {}); flushTime(false); });
 
-/* 勉強時間：ページを開いて操作している時間を自動で数える（見ていない・2分以上さわっていない間は止まる）。
+/* 勉強時間：ページを開いている時間をそのまま数える（別のアプリ・タブに移っている間と画面を消している間は止まる）。
    端末ごとに time/<端末名>.json へ日付別・単語/文法別の秒数を保存し、総時間は全端末ぶんを足す */
-const IDLE_SEC = 120;
 const DEV = (() => {
   let d = LS.get("dev", "");
   if (!d) { const ua = navigator.userAgent, k = /iPhone|iPad/.test(ua) ? "iphone" : /Android/.test(ua) ? "android" : /Mac/.test(ua) ? "mac" : "web"; d = k + "-" + Math.random().toString(36).slice(2, 6); LS.set("dev", d); }
   return d;
 })();
-const TIMEC = {last: Date.now(), act: Date.now(), mem: LS.get("time", {}), unsaved: 0, sinceFlush: 0, dirty: LS.get("timeDirty", false)};
+const TIMEC = {last: Date.now(), mem: LS.get("time", {}), unsaved: 0, sinceFlush: 0, dirty: LS.get("timeDirty", false)};
 function mergeTime(days) {
   Object.entries(days || {}).forEach(([d, v]) => {
     const x = TIMEC.mem[d] = TIMEC.mem[d] || {vocab: 0, grammar: 0};
     ["vocab", "grammar"].forEach(k => { if ((v[k] || 0) > x[k]) x[k] = v[k]; });
   });
 }
-["pointerdown", "keydown", "touchstart", "wheel", "scroll", "mousemove"].forEach(ev => window.addEventListener(ev, () => { TIMEC.act = Date.now(); }, {passive: true, capture: true}));
 function timeSum() {
   const all = [TIMEC.mem].concat(Object.values(LS.get("timeOthers", {})));
   const byDay = {};
@@ -644,7 +642,7 @@ async function loadTime() {
 setInterval(() => {
   const now = Date.now(), dt = Math.min((now - TIMEC.last) / 1000, 3);
   TIMEC.last = now;
-  if (document.visibilityState !== "visible" || now - TIMEC.act > IDLE_SEC * 1000) return;
+  if (document.visibilityState !== "visible") return;
   const d = today(), k = (S && S.drill) || MODE;
   const day = TIMEC.mem[d] = TIMEC.mem[d] || {vocab: 0, grammar: 0};
   day[k] = Math.round((day[k] + dt) * 10) / 10;
