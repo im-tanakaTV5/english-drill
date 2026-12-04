@@ -209,7 +209,6 @@ details.point p{margin-top:6px;font-size:14px}
 @media (max-width:380px){.setlink{padding:6px 6px}.setlink b{font-size:13px}}
 .setlink span{font-size:12px;color:var(--muted)}
 .setlink:hover{border-color:var(--mark);background:var(--mark-soft)}
-.setlink.has{border-color:var(--ok)}
 .unit.grp.now{border-left:3px solid var(--mark);padding-left:1px;background:var(--mark-soft)}
 .unit.grp.now:hover{background:var(--mark-soft)}
 .tag.nowtag{border-color:var(--mark);color:var(--mark);font-weight:700;margin-left:6px;vertical-align:2px}
@@ -237,6 +236,29 @@ details.point p{margin-top:6px;font-size:14px}
 .r-S{background:var(--mark)}.r-V{background:var(--ng)}.r-O{background:var(--ok)}.r-C{background:var(--warn)}.r-M{background:var(--muted)}
 .jaafter{font-size:15px;color:var(--ink);background:var(--paper);border-left:3px solid var(--line);padding:6px 10px;margin-top:-6px}
 .winfo[hidden]{display:none}
+.tapcard{cursor:pointer;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+.taphint{text-align:center;color:var(--muted);font-size:14px;margin:0}
+.taphint[hidden]{display:none}
+.grade{display:grid;grid-template-columns:1fr 1fr;gap:10px;width:100%}
+.grade .btn{padding:14px 8px;font-size:16px;font-weight:700;white-space:nowrap}
+.cardnav{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.cardnav .btn{padding:10px 8px}
+.cardnav .btn:disabled{opacity:.35;cursor:default}
+.unit.st-done{background:var(--ok-soft);border-left:4px solid var(--ok);padding-left:8px}
+.unit.st-done .no{color:var(--ok);font-weight:700;font-size:16px}
+.unit.st-part{border-left:4px solid var(--warn);padding-left:8px}
+.unit.st-none{border-left:4px solid transparent;padding-left:8px}
+.unit.st-none .t{color:var(--muted)}
+.unit.now .t{color:var(--ink)}
+.tag.st-done{background:var(--ok);border-color:var(--ok);color:var(--sheet);font-weight:700}
+.tag.st-part{border-color:var(--warn);color:var(--warn);font-weight:700}
+.setlink.st-done{background:var(--ok-soft);border-color:var(--ok)}
+.setlink.st-done b,.setlink.st-done span{color:var(--ok)}
+.setlink.st-part{border-color:var(--warn)}
+.setlink.st-part span{color:var(--warn);font-weight:700}
+.unit.now:not(.grp){border-left:4px solid var(--mark);background:var(--mark-soft)}
+.actions.stick{position:sticky;bottom:0;z-index:2;background:var(--sheet);border-top:1px solid var(--line);margin:0 -22px -20px;padding:10px 22px calc(12px + env(safe-area-inset-bottom))}
+@media (max-width:560px){.actions.stick{margin:0 -16px -18px;padding:10px 16px calc(12px + env(safe-area-inset-bottom))}}
 body{margin:0}
 </style>
 </head>
@@ -591,7 +613,7 @@ function timeInner() {
   if (t.total < 30) return `<b>総勉強時間 0分</b><p class="saved">このページを開いて操作している時間を、自動で数えます。2分間さわらないと止まります。</p>`;
   return `<b>総勉強時間 ${fmtDur(t.total)}</b>
     <p class="saved">今日 ${fmtDur(t.today)}（単語 ${fmtDur(t.todayV)}・文法 ${fmtDur(t.todayG)}）・直近7日 ${fmtDur(t.week)}</p>
-    <p class="saved">累計の内訳：単語 ${fmtDur(t.vocab)}・文法 ${fmtDur(t.grammar)}。${md(t.first)}から数えています。操作が2分間ないあいだは含みません。</p>`;
+    <p class="saved">累計の内訳：単語 ${fmtDur(t.vocab)}・文法 ${fmtDur(t.grammar)}。${md(t.first)}から数えています。ページを開いているあいだの時間です（別のアプリに移っている間は含みません）。</p>`;
 }
 function timePanel() { return `<section class="progress" id="timebox"><div style="display:grid;gap:4px">${timeInner()}</div></section>`; }
 const timeSha = () => LS.get("timeSha", "");
@@ -754,14 +776,34 @@ function grammarNav(units) {
   const groups = [];
   units.forEach(u => { let g = groups[groups.length - 1]; if (!g || g.base !== u.base) { g = {base: u.base, list: []}; groups.push(g); } g.list.push(u); });
   return groups.map((g, i) => { const a = g.list[0];
-    const now = g.base === nextBase;
-    return `<div class="unit grp${now ? " now" : ""}"${now ? ` id="now"` : ""}>
-        <span class="no">${pad(i + 1)}</span>
+    const now = g.base === nextBase, allDone = g.list.every(u => doneState(u).st === "done");
+    return `<div class="unit grp${allDone ? " st-done" : ""}${now ? " now" : ""}"${now ? ` id="now"` : ""}>
+        <span class="no">${allDone ? "✓" : pad(i + 1)}</span>
         <span class="t">${esc(a.title)}${now ? ` <span class="tag nowtag">次はここ</span>` : ""}</span>
         <span class="p">${esc(a.point.split("。")[0])}。</span>
-        <span class="sets">${g.list.map(u => { const done = u.qs.filter(q => SRS.map[q.id]).length;
-          return `<a class="setlink${done ? " has" : ""}" href="#${u.id}"><b>セット${u.set}</b><span>${done ? `解いた ${done}/${u.qs.length}` : `${u.qs.length}問`}</span></a>`; }).join("")}</span>
+        <span class="sets">${g.list.map(u => { const d = doneState(u);
+          return `<a class="setlink st-${d.st}" href="#${u.id}"><b>${d.st === "done" ? "✓ " : ""}セット${u.set}</b><span>${d.st === "done" ? "解き終えた" : d.st === "part" ? `途中 ${d.n}/${u.qs.length}` : `未着手・${u.qs.length}問`}</span></a>`; }).join("")}</span>
       </div>`; }).join("");
+}
+/* 解き終えた単元・途中の単元・まだの単元を見分けられるように、状態ごとに印と色を変える */
+function doneState(u) {
+  const n = u.qs.filter(q => SRS.map[q.id]).length;
+  return {n, st: n >= u.qs.length ? "done" : n ? "part" : "none"};
+}
+const STATE_TAG = (d, total, unit) => d.st === "done" ? `<span class="tag st-done">✓ 解き終えた</span>`
+  : d.st === "part" ? `<span class="tag st-part">途中 ${d.n}/${total}</span>` : `<span class="tag">未着手・${total}${unit}</span>`;
+function vocabNav(units) {
+  const nextId = SRS.state === "loading" ? null : (units.find(u => doneState(u).st !== "done") || {}).id;
+  return units.map((u, i) => {
+    const d = doneState(u), now = u.id === nextId;
+    const head = i === 0 || units[i - 1].lv !== u.lv ? `<h2 class="sec">${esc(u.lv)}</h2>` : "";
+    return `${head}
+      <a class="unit st-${d.st}${now ? " now" : ""}" href="#${u.id}"${now ? ` id="now"` : ""}>
+        <span class="no">${d.st === "done" ? "✓" : pad(i + 1)}</span>
+        <span class="t">${esc(u.title)}${now ? ` <span class="tag nowtag">次はここ</span>` : ""}</span>
+        <span class="p">${esc(u.point.split("。")[0])}。</span>
+        <span class="meta">${STATE_TAG(d, u.qs.length, "語")}</span>
+      </a>`; }).join("");
 }
 function syncLine() {
   const pa = LS.get("pendAtt", []).length;
@@ -904,17 +946,7 @@ function home() {
     ${timePanel()}
     ${audioPanel()}
     <div class="how">${I.how.map(([b, t]) => `<div><b>${esc(b)}</b><span>${esc(t)}</span></div>`).join("")}</div>
-    <nav class="units">${MODE === "grammar" ? grammarNav(units) : units.map((u, i) => {
-      const done = u.qs.filter(q => SRS.map[q.id]).length;
-      const head = MODE === "vocab" && (i === 0 || units[i - 1].lv !== u.lv) ? `<h2 class="sec">${esc(u.lv)}</h2>` : "";
-      return `${head}
-      <a class="unit" href="#${u.id}">
-        <span class="no">${pad(i + 1)}</span>
-        <span class="t">${esc(u.title)}</span>
-        <span class="p">${esc(u.point.split("。")[0])}。</span>
-        <span class="meta"><span class="tag">${esc(u.lv)}</span>${done ? `<span class="tag">解いた ${done}/${u.qs.length}</span>` : `<span class="tag">${esc(u.toeic)}</span>`}</span>
-      </a>`; }).join("")}
-    </nav>
+    <nav class="units">${MODE === "grammar" ? grammarNav(units) : vocabNav(units)}</nav>
     <div class="lead" style="font-size:13px;display:grid;gap:6px">
       <p>復習のしくみ：解いた問題は、正解するたびに 1日後 → 3日後 → 7日後 → 14日後 → 30日後 → 60日後 と間隔をあけて出てきます。復習で間違えた問題は、翌日からやり直しです。同じ日に何度解いても、予定が動くのはその日の最初の1回だけです。日付は朝4時で切り替わるので、夜中に解いた分は前の日の続きです。単語と文法の予定は別々です。</p>
       <p>${esc(I.note)}結果と復習の記録は自動で保存され、TOEIC対策部門が日付つきで読めます。</p>
@@ -958,6 +990,7 @@ function renderQ() {
   if (q.t === "card") {
     body = `<div class="cardword">${esc(q.word)}</div>
       <div class="cardmeta"><span class="kana">${esc(q.kana)}</span>${(q.pos || []).map((p, i) => `<span class="pos pos-${p}${i ? " sub" : ""}" title="${POSNAME[p]}">${p}</span>`).join("")}${sayBtn(q)}</div>
+      <p class="taphint" id="taphint">タップして意味を見る</p>
       <div class="cardback" id="cback" hidden>
         <p class="mean">${esc(q.mean)}</p>
         <p class="en">${hl(q.en)}</p>
@@ -1006,14 +1039,15 @@ function renderQ() {
       ${body}
       <div id="fb"></div>
       <div class="actions" id="acts">
-        ${q.t === "card" ? `<button class="btn primary wide" id="reveal">意味を見る</button>` : q.t === "choice" ? `<span class="kbd">選んだ時点で答え合わせします。A〜Dのキーでも選べます（分からないは E）</span>` : `
+        ${q.t === "card" ? "" : q.t === "choice" ? `<span class="kbd">選んだ時点で答え合わせします。A〜Dのキーでも選べます（分からないは E）</span>` : `
         <button class="btn primary" id="check">答え合わせ</button>
         <button class="btn ghost" id="give">答えを見る</button>
         <span class="spacer"></span><span class="kbd">Enterでも答え合わせ</span>`}
       </div>
-    </section>`;
+    </section>
+    ${q.t === "card" ? `<div class="cardnav"><button class="btn" id="prev"${S.pos ? "" : " disabled"}>← 前へ</button><button class="btn" id="fwd" disabled>次へ →</button></div>` : ""}`;
   document.getElementById("back").onclick = e => { e.preventDefault(); location.hash = ""; home(); };
-  if (q.t === "card") { document.getElementById("reveal").onclick = reveal; if (hasSound(q)) clipUrl(q.no).catch(() => {}); return; }
+  if (q.t === "card") { setupCard(q); return; }
   if (q.t === "choice") {
     document.getElementById("opts").onclick = e => { const b = e.target.closest(".opt"); if (b) check(false, +b.dataset.k); };
     document.getElementById("skip").onclick = () => check(false, -1);
@@ -1141,12 +1175,38 @@ function check(gaveUp, pick) {
   fb.scrollIntoView({block: "nearest"});
 }
 
-/* 単語カード：意味を見る → 思い出せたかを自分で選ぶ */
+/* 単語カード：カードのどこを押しても意味が出る → ✗か○を押すとすぐ次の語へ。前へで戻ると、つけた印が見える */
+function setupCard(q) {
+  const card = document.getElementById("card");
+  card.classList.add("tapcard");
+  card.onclick = e => { if (!e.target.closest("button, a, summary, input")) reveal(); };
+  document.getElementById("prev").onclick = () => moveCard(-1);
+  document.getElementById("fwd").onclick = () => moveCard(1);
+  if (hasSound(q)) clipUrl(q.no).catch(() => {});
+  const r = S.res[S.pos];
+  if (r) {
+    S.phase = "checked";
+    showBack();
+    document.getElementById("fb").innerHTML = `<div class="fb ${r.ok ? "ok" : "ng"}"><span class="v">${r.ok ? "○ 思い出せた" : "✗ 思い出せなかった"}</span>${r.counted && SRS.map[q.id] ? `<span class="alt">次の復習：${md(SRS.map[q.id].due)}</span>` : ""}</div>`;
+    document.getElementById("fwd").disabled = S.pos >= S.list.length - 1;
+  }
+}
+function showBack() {
+  document.getElementById("cback").hidden = false;
+  document.getElementById("taphint").hidden = true;
+  document.getElementById("card").classList.remove("tapcard");
+}
+function moveCard(d) {
+  const p = S.pos + d;
+  if (p < 0 || p >= S.list.length || (d > 0 && !S.res[S.pos])) return;
+  S.pos = p; renderQ(); window.scrollTo(0, 0);
+}
 function reveal() {
   if (!S || S.phase !== "answer" || S.q.t !== "card") return;
   S.phase = "shown";
-  document.getElementById("cback").hidden = false;
-  document.getElementById("acts").innerHTML = `<button class="btn ok wide" id="yes">思い出せた</button><button class="btn ng wide" id="no">思い出せなかった</button>`;
+  showBack();
+  document.getElementById("acts").classList.add("stick");
+  document.getElementById("acts").innerHTML = `<div class="grade"><button class="btn ng" id="no">✗ 思い出せなかった</button><button class="btn ok" id="yes">○ 思い出せた</button></div>`;
   document.getElementById("yes").onclick = () => grade(true);
   document.getElementById("no").onclick = () => grade(false);
 }
@@ -1158,10 +1218,7 @@ function grade(ok) {
   const counted = S.mode !== "retry" && SRS.state === "ready" ? srsRecord(q.id, ok, S.mode) : false;
   S.res[S.pos] = {ok, given: ok ? "" : "思い出せなかった", self: false, secs, counted, prev};
   S.phase = "checked";
-  document.getElementById("fb").innerHTML = `<div class="fb ${ok ? "ok" : "ng"}"><span class="v">${ok ? "思い出せた" : "思い出せなかった"}</span>${counted ? `<span class="alt">次の復習：${md(SRS.map[q.id].due)}</span>` : ""}</div>`;
-  const last = S.pos === S.list.length - 1;
-  document.getElementById("acts").innerHTML = `<button class="btn primary wide" id="next">${last ? "結果を見る" : "次へ"}</button>`;
-  document.getElementById("next").onclick = next;
+  next();
 }
 
 function next() {
@@ -1178,7 +1235,9 @@ document.addEventListener("keydown", e => {
     if (/^p$/i.test(e.key) && hasSound(S.q)) { e.preventDefault(); sayWord(S.q.no, document.querySelector(".cardmeta .say")); return; }
     if (S.phase === "answer" && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); reveal(); return; }
     if (S.phase === "shown" && (e.key === "1" || e.key === "2")) { e.preventDefault(); grade(e.key === "1"); return; }
+    if (S.phase === "shown" && (e.key === "ArrowLeft" || e.key === "ArrowRight")) { e.preventDefault(); grade(e.key === "ArrowRight"); return; }
     if (S.phase === "shown") return;
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); moveCard(e.key === "ArrowRight" ? 1 : -1); return; }
   }
   if (e.key !== "Enter") return;
   if (e.target.tagName === "BUTTON" || e.target.tagName === "A" || e.target.tagName === "TEXTAREA") return;
