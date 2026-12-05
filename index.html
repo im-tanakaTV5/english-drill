@@ -694,10 +694,18 @@ function srsRecord(qid, ok, kind, secs) {
     reviews: (cur ? cur.reviews : 0) + (isRev ? 1 : 0),
     remembered: (cur ? cur.remembered : 0) + (isRev && ok ? 1 : 0),
     forgot: (cur ? cur.forgot : 0) + (isRev && !ok ? 1 : 0),
-    hist: (cur && cur.hist ? cur.hist.slice(-19) : []).concat([Object.assign({d: t, ok, k: isRev ? "review" : "learn"}, secs != null ? {s: secs} : {})])
+    hist: (cur && cur.hist ? cur.hist.slice(-19) : []).concat([Object.assign({d: t, ok, k: isRev ? "review" : "learn"}, secs != null ? {s: secs} : {})]),
+    ...(cur && cur.att ? {att: cur.att} : {})
   };
   srsWrite(qid);
   return true;
+}
+// 定着の判定用：同じ日の解き直しも含めて、解いた回すべてを [正誤, 秒] で直近20回まで残す（復習の予定は動かさない）
+function srsTally(qid, ok, secs) {
+  const x = SRS.map[qid];
+  if (!x || SRS.state !== "ready") return;
+  x.att = (x.att || []).slice(-19).concat([[ok ? 1 : 0, secs]]);
+  srsWrite(qid);
 }
 function dueList(d) {
   const t = today();
@@ -794,13 +802,17 @@ function doneState(u) {
   const n = u.qs.filter(q => SRS.map[q.id]).length;
   return {n, st: n >= u.qs.length ? "done" : n ? "part" : "none"};
 }
-/* 定着：何回も解いて、何回も瞬殺できている問題。解いた3回以上で、そのうち8割以上を即答できていれば定着、
-   半分以上を間違えていれば苦手（遅いが正解はどちらでもない）。即答＝単語は「思い出せた」、文法は20秒以内の正解（秒数の記録がない古い回は正解なら即答とみなす）。
-   回数は日ごとに1回（同じ日の解き直しは数えない）、直近20回まで */
-const FIRM_MIN = 3, FIRM_RATE = 0.8, WEAK_RATE = 0.5, QUICK_SECS = 20;
+/* 定着：何回も解いて、何回も瞬殺できている問題。同じ日の解き直しも含めた直近5回で見て、4回以上を即答なら定着、
+   半分以上を間違えていれば苦手（遅いが正解はどちらでもない）。即答＝単語は「思い出せた」、文法は20秒以内の正解。
+   att（解いた回すべて）が無い古い記録は、日ごとの hist で代わりに見る */
+const FIRM_MIN = 3, FIRM_WIN = 5, FIRM_RATE = 0.8, WEAK_RATE = 0.5, QUICK_SECS = 20;
 function firmOf(id) {
-  const x = SRS.map[id], h = x && x.hist ? x.hist : [];
-  if (h.length < FIRM_MIN) return x ? "try" : "none";
+  const x = SRS.map[id];
+  if (!x) return "none";
+  const isG = id[0] === "u";
+  const all = x.att ? x.att.map(([ok, s]) => ({ok: !!ok, s: isG ? s : null})) : (x.hist || []);
+  const h = all.slice(-FIRM_WIN);
+  if (h.length < FIRM_MIN) return "try";
   const quick = h.filter(e => e.ok && (e.s == null || e.s <= QUICK_SECS)).length / h.length;
   const miss = h.filter(e => !e.ok).length / h.length;
   return quick >= FIRM_RATE ? "firm" : miss >= WEAK_RATE ? "weak" : "try";
@@ -874,7 +886,7 @@ function progressPanel() {
   }
   const fu = DATA.filter(x => x.d === mode && (mode !== "grammar" || x.set === "A")).flatMap(x => x.qs);
   const firmN = fu.filter(q => isFirm(q.id)).length, weakN = fu.filter(q => firmOf(q.id) === "weak").length;
-  const firmLine = i.learned ? `<p class="saved">定着 ${firmN} / ${fu.length}${u}（${Math.floor(firmN / fu.length * 100)}%）${weakN ? `・苦手 ${weakN}${u}` : ""}。定着は3回以上解いて8割以上を${mode === "vocab" ? "すぐ思い出せた" : "20秒以内に正解できた"}もの、苦手は半分以上を間違えているものです。</p>` : "";
+  const firmLine = i.learned ? `<p class="saved">定着 ${firmN} / ${fu.length}${u}（${Math.floor(firmN / fu.length * 100)}%）${weakN ? `・苦手 ${weakN}${u}` : ""}。定着は直近5回（同じ日の解き直しも数える）のうち4回以上を${mode === "vocab" ? "すぐ思い出せた" : "20秒以内に正解できた"}もの、苦手は半分以上を間違えているものです。</p>` : "";
   const note = i.learned && !i.done ? `<p class="saved">「完了」は、すべて最初の1回ずつ解き終えることです（復習は別）。${i.span < 3 ? "始めたばかりなので、日がたつと目安の精度が上がります。" : ""}</p>` : "";
   return `<section class="progress"><div style="display:grid;gap:4px"><b>${esc(head)}</b>${body ? `<p class="saved">${esc(body)}</p>` : ""}${firmLine}${note}${gramPosLine()}</div></section>`;
 }
@@ -1161,6 +1173,7 @@ function check(gaveUp, pick) {
   const secs = Math.round((Date.now() - S.qStart) / 1000);
   const prev = SRS.map[q.id] ? Object.assign({}, SRS.map[q.id]) : null;
   const counted = S.mode !== "retry" && SRS.state === "ready" ? srsRecord(q.id, ok, S.mode, q.t === "choice" ? secs : null) : false;
+  srsTally(q.id, ok, secs);
   S.res[S.pos] = {ok, given: gaveUp ? "" : g, self: false, secs, counted, prev};
   S.phase = "checked";
   const fb = document.getElementById("fb");
@@ -1188,6 +1201,7 @@ function check(gaveUp, pick) {
     if (r.counted) {
       if (r.prev) SRS.map[q.id] = r.prev; else delete SRS.map[q.id];
       srsRecord(q.id, true, S.mode);
+      srsTally(q.id, true, r.secs);
       document.getElementById("nextdue").innerHTML = `<span class="alt">次の復習：${md(SRS.map[q.id].due)}</span>`;
     }
     self.replaceWith(Object.assign(document.createElement("span"), {className: "alt", textContent: "正解に直しました"}));
@@ -1241,6 +1255,7 @@ function grade(ok) {
   const secs = Math.round((Date.now() - S.qStart) / 1000);
   const prev = SRS.map[q.id] ? Object.assign({}, SRS.map[q.id]) : null;
   const counted = S.mode !== "retry" && SRS.state === "ready" ? srsRecord(q.id, ok, S.mode) : false;
+  srsTally(q.id, ok, null);
   S.res[S.pos] = {ok, given: ok ? "" : "思い出せなかった", self: false, secs, counted, prev};
   S.phase = "checked";
   next();
