@@ -421,6 +421,28 @@ function sayWord(no, btn) {
     .catch(() => {}).finally(() => { if (btn) setTimeout(() => btn.classList.remove("on"), 600); });
 }
 const SPEAKER = `<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/></svg>`;
+/* 文法の問題文の読み上げ：端末に入っている英語の読み上げ音声（Web Speech API）を使う。無料で、端末の外へは送らない。
+   答える前は空欄を間（ま）にして読み、答えたあとは正解を入れた文を読む */
+const TTS = window.speechSynthesis || null;
+let ttsVoice = null;
+function pickVoice() {
+  if (!TTS) return null;
+  const vs = TTS.getVoices().filter(v => /^en[-_]US/i.test(v.lang));
+  const rank = v => (/premium/i.test(v.name) ? 4 : 0) + (/enhanced/i.test(v.name) ? 3 : 0) + (/samantha|ava|allison|zoe/i.test(v.name) ? 2 : 0) + (v.localService ? 1 : 0);
+  return vs.sort((a, b) => rank(b) - rank(a))[0] || null;
+}
+if (TTS) { ttsVoice = pickVoice(); TTS.onvoiceschanged = () => { ttsVoice = pickVoice(); }; }
+function gramSpeech(q, filled) { return q.en.replace(/-{3,}/g, filled ? q.ch[q.ans] : "...").replace(/\s+/g, " ").trim(); }
+function speakGram(btn) {
+  if (!TTS || !S || !S.q || S.q.t !== "choice") return;
+  TTS.cancel();
+  const u = new SpeechSynthesisUtterance(gramSpeech(S.q, S.phase !== "answer"));
+  u.lang = "en-US"; u.rate = 0.95;
+  if (ttsVoice) u.voice = ttsVoice;
+  if (btn) { btn.classList.add("on"); u.onend = u.onerror = () => btn.classList.remove("on"); }
+  TTS.speak(u);
+}
+const gramSayBtn = () => TTS ? `<button type="button" class="say sm" id="gramsay" aria-label="問題文を読み上げる" title="問題文を読み上げる（Pキー）">${SPEAKER}</button>` : "";
 const sayBtn = (q, cls = "say") => hasSound(q) ? `<button type="button" class="${cls}" data-say="${q.no}" aria-label="${esc(q.word)} の発音を聞く" title="発音を聞く（Pキー）">${SPEAKER}</button>` : "";
 document.addEventListener("click", e => {
   const b = e.target.closest && e.target.closest("[data-say]");
@@ -1072,11 +1094,11 @@ function renderQ() {
     </div>
     <details class="point"><summary>${u.d === "vocab" ? "このグループのポイントを見る" : S.mode === "review" ? "この問題の単元のポイントを見る" : "この単元のポイントを見る"}</summary><p>${esc(u.point)}</p></details>
     <section class="card" id="card">
-      <div class="qhead"><span class="kind">${kindName(q.t, u.d)}</span>${sub}${q.t === "choice" ? `<span class="spacer"></span><span class="clock" id="clock">0秒 / 目安${LIMIT}秒</span>` : ""}</div>
+      <div class="qhead"><span class="kind">${kindName(q.t, u.d)}</span>${sub}${q.t === "choice" ? `<span class="spacer"></span>${gramSayBtn()}<span class="clock" id="clock">0秒 / 目安${LIMIT}秒</span>` : ""}</div>
       ${body}
       <div id="fb"></div>
       <div class="actions" id="acts">
-        ${q.t === "card" ? "" : q.t === "choice" ? `<span class="kbd">選んだ時点で答え合わせします。A〜Dのキーでも選べます（分からないは E）</span>` : `
+        ${q.t === "card" ? "" : q.t === "choice" ? `<span class="kbd">選んだ時点で答え合わせします。A〜Dのキーでも選べます（分からないは E・読み上げは P）</span>` : `
         <button class="btn primary" id="check">答え合わせ</button>
         <button class="btn ghost" id="give">答えを見る</button>
         <span class="spacer"></span><span class="kbd">Enterでも答え合わせ</span>`}
@@ -1088,6 +1110,8 @@ function renderQ() {
   if (q.t === "choice") {
     document.getElementById("opts").onclick = e => { const b = e.target.closest(".opt"); if (b) check(false, +b.dataset.k); };
     document.getElementById("skip").onclick = () => check(false, -1);
+    const gs = document.getElementById("gramsay");
+    if (gs) gs.onclick = () => speakGram(gs);
     const ae = document.getElementById("annen");
     if (ae) ae.onclick = e => annTap(e.target);
     const clock = document.getElementById("clock");
@@ -1262,12 +1286,14 @@ function grade(ok) {
 }
 
 function next() {
+  if (TTS) TTS.cancel();
   if (S.pos < S.list.length - 1) { S.pos++; renderQ(); window.scrollTo(0, 0); }
   else result();
 }
 
 document.addEventListener("keydown", e => {
   if (!S || S.phase === "result" || e.isComposing) return;
+  if (S.q && S.q.t === "choice" && /^p$/i.test(e.key) && !e.metaKey && !e.ctrlKey) { e.preventDefault(); speakGram(document.getElementById("gramsay")); return; }
   if (S.q && S.q.t === "choice" && S.phase === "answer" && /^[abcde]$/i.test(e.key) && !e.metaKey && !e.ctrlKey) {
     e.preventDefault(); const k = "abcde".indexOf(e.key.toLowerCase()); check(false, k === 4 ? -1 : k); return;
   }
