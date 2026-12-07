@@ -828,13 +828,13 @@ function gramPosLine() {
     <a class="btn" href="#${p.next.id}" style="text-decoration:none">${p.nextSolved ? "続き" : "次"}は ${no}「${esc(p.next.title)}」</a></div>`;
 }
 /* 単元の判定：単元（手を付けたセットの全問）の定着率が9割以上で完璧、8割以上で十分、それより下は不足。
-   ただし、まだ5回解いていない問題がすべて定着に変われば判定が上がる場合は、回数が足りないだけなので「判定不能」にする */
+   ただし、まだ1回しか解いていない問題がすべて定着に変われば判定が上がる場合は、回数が足りないだけなので「判定不能」にする */
 const judgeOf = r => r >= 0.9 ? ["full", "完璧"] : r >= 0.8 ? ["good", "十分"] : ["low", "不足"];
 function judgeTag(n, total, untouched, few) {
   if (untouched) return `<span class="judge"><span class="jr">定着率 —</span><b class="jl j-none">未着手</b></span>`;
   const pct = Math.round(n / total * 100);
   let [k, label] = judgeOf(n / total);
-  const tip = few && judgeOf((n + few) / total)[1] !== label ? `まだ5回解いていない問題が${few}問あり、解き重ねると判定が上がりうる` : "";
+  const tip = few && judgeOf((n + few) / total)[1] !== label ? `まだ1回しか解いていない問題が${few}問あり、もう1回解くと判定が上がりうる` : "";
   if (tip) { k = "none"; label = "判定不能"; }
   return `<span class="judge"${tip ? ` title="${tip}"` : ""}><span class="jr">定着率 <b>${pct}%</b></span><b class="jl j-${k}">${label}</b></span>`;
 }
@@ -880,27 +880,28 @@ function doneState(u) {
   const n = u.qs.filter(q => SRS.map[q.id]).length;
   return {n, st: n >= u.qs.length ? "done" : n ? "part" : "none"};
 }
-/* 定着：何回も解いて、何回も瞬殺できている問題。同じ日の解き直しも含めた直近5回で見て、4回以上を即答なら定着、
-   半分以上を間違えていれば苦手（遅いが正解はどちらでもない）。即答＝単語は「思い出せた」、文法は20秒以内の正解。
-   att（解いた回すべて）が無い古い記録は、日ごとの hist で代わりに見る */
-const FIRM_MIN = 3, FIRM_WIN = 5, FIRM_RATE = 0.8, WEAK_RATE = 0.5, QUICK_SECS = 20;
+/* 定着：いま解けているか。直近2回を続けて即答していれば定着（古いミスは問わない。解けるので反復が少ない問題が不利にならないように）。
+   苦手は、最後に間違えたものか、直近5回（3回以上解いたもの）の半分以上を間違えているもの。即答＝単語は「思い出せた」、文法は20秒以内の正解。
+   att（解いた回すべて）が無い古い記録は、日ごとの hist で代わりに見る（2026-12-07に「直近5回中4回」から変更） */
+const FIRM_STREAK = 2, FIRM_WIN = 5, WEAK_RATE = 0.5, QUICK_SECS = 20;
 function firmOf(id) {
   const x = SRS.map[id];
   if (!x) return "none";
   const isG = id[0] === "u";
   const all = x.att ? x.att.map(([ok, s]) => ({ok: !!ok, s: isG ? s : null})) : (x.hist || []);
-  const h = all.slice(-FIRM_WIN);
-  if (h.length < FIRM_MIN) return "try";
-  const quick = h.filter(e => e.ok && (e.s == null || e.s <= QUICK_SECS)).length / h.length;
-  const miss = h.filter(e => !e.ok).length / h.length;
-  return quick >= FIRM_RATE ? "firm" : miss >= WEAK_RATE ? "weak" : "try";
+  if (!all.length) return "none";
+  const quick = e => e.ok && (e.s == null || e.s <= QUICK_SECS);
+  const last = all.slice(-FIRM_STREAK), h = all.slice(-FIRM_WIN);
+  if (last.length >= FIRM_STREAK && last.every(quick)) return "firm";
+  if (!all[all.length - 1].ok || (h.length >= 3 && h.filter(e => !e.ok).length / h.length >= WEAK_RATE)) return "weak";
+  return "try";
 }
 const isFirm = id => firmOf(id) === "firm";
-// まだ直近5回ぶん解いていない問題（定着でも苦手でもない）。もっと解けば定着に変わりうる
+// まだ1回しか解いていない（正解した）問題。もう1回即答すれば定着に変わりうる
 function fewOf(id) {
   const x = SRS.map[id];
   if (!x || firmOf(id) !== "try") return false;
-  return (x.att ? x.att.length : (x.hist || []).length) < FIRM_WIN;
+  return (x.att ? x.att.length : (x.hist || []).length) < FIRM_STREAK;
 }
 function firmState(u) {
   const total = u.qs.length, ks = u.qs.map(q => firmOf(q.id));
@@ -970,7 +971,7 @@ function progressPanel() {
   }
   const fu = DATA.filter(x => x.d === mode && (mode !== "grammar" || x.set === "A")).flatMap(x => x.qs);
   const firmN = fu.filter(q => isFirm(q.id)).length, weakN = fu.filter(q => firmOf(q.id) === "weak").length;
-  const firmLine = i.learned ? `<p class="saved">定着 ${firmN} / ${fu.length}${u}（${Math.floor(firmN / fu.length * 100)}%）${weakN ? `・苦手 ${weakN}${u}` : ""}。定着は直近5回（同じ日の解き直しも数える）のうち4回以上を${mode === "vocab" ? "すぐ思い出せた" : "20秒以内に正解できた"}もの、苦手は半分以上を間違えているものです。</p>` : "";
+  const firmLine = i.learned ? `<p class="saved">定着 ${firmN} / ${fu.length}${u}（${Math.floor(firmN / fu.length * 100)}%）${weakN ? `・苦手 ${weakN}${u}` : ""}。定着は直近2回を続けて${mode === "vocab" ? "思い出せた" : "20秒以内に正解できた"}もの、苦手は最後に間違えたものか、直近5回の半分以上を間違えているものです。</p>` : "";
   const note = i.learned && !i.done ? `<p class="saved">「完了」は、すべて最初の1回ずつ解き終えることです（復習は別）。${i.span < 3 ? "始めたばかりなので、日がたつと目安の精度が上がります。" : ""}</p>` : "";
   return `<section class="progress"><div style="display:grid;gap:4px"><b>${esc(head)}</b>${body ? `<p class="saved">${esc(body)}</p>` : ""}${firmLine}${note}${gramPosLine()}</div></section>`;
 }
