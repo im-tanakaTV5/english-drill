@@ -126,7 +126,7 @@ details.point p{margin-top:6px;font-size:14px}
 .miss .m .ex{font-size:13px;color:var(--muted)}
 .copybox{display:grid;gap:10px;background:var(--sheet);border:1px solid var(--line);border-radius:8px;padding:14px}
 .copybox textarea{width:100%;min-height:110px;font-family:var(--f-num);font-size:12px;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:4px;padding:8px}
-.unit.grp .judge{grid-row:1/3;grid-column:3;display:flex;align-items:center;gap:10px;white-space:nowrap}
+.unit.grp .judge{grid-row:1/3;grid-column:3;display:flex;align-items:center;justify-content:flex-end;gap:10px;white-space:nowrap;min-width:12.5em}
 .gkey{font-weight:500;font-size:13px;color:var(--mark);margin-left:8px;white-space:nowrap}
 @media (max-width:560px){.gkey{display:block;margin-left:0;margin-top:2px;white-space:normal}}
 .judge .jr{font-size:13px;color:var(--muted)}
@@ -137,7 +137,7 @@ details.point p{margin-top:6px;font-size:14px}
 .jl.j-low{border-color:var(--ng);color:var(--ng)}
 .jl.j-none{color:var(--muted);font-weight:400}
 @media (max-width:560px){
-  .unit.grp .judge{grid-row:auto;grid-column:2}
+  .unit.grp .judge{grid-row:auto;grid-column:2;justify-content:flex-start;min-width:0}
   .card{padding:18px 16px}
   .en{font-size:19px}
   .unit{grid-template-columns:2.6em minmax(0,1fr)}
@@ -827,12 +827,16 @@ function gramPosLine() {
   return `<div class="posline"><span class="saved">単元：${p.doneN} / ${p.total} 単元おわり</span>
     <a class="btn" href="#${p.next.id}" style="text-decoration:none">${p.nextSolved ? "続き" : "次"}は ${no}「${esc(p.next.title)}」</a></div>`;
 }
-/* 単元の判定：単元（手を付けたセットの全問）の定着率が9割以上で完璧、8割以上で十分、それより下は不足 */
-function judgeTag(n, total, untouched) {
+/* 単元の判定：単元（手を付けたセットの全問）の定着率が9割以上で完璧、8割以上で十分、それより下は不足。
+   ただし、まだ5回解いていない問題がすべて定着に変われば判定が上がる場合は、回数が足りないだけなので「判定不能」にする */
+const judgeOf = r => r >= 0.9 ? ["full", "完璧"] : r >= 0.8 ? ["good", "十分"] : ["low", "不足"];
+function judgeTag(n, total, untouched, few) {
   if (untouched) return `<span class="judge"><span class="jr">定着率 —</span><b class="jl j-none">未着手</b></span>`;
-  const pct = Math.round(n / total * 100), r = n / total;
-  const [k, label] = r >= 0.9 ? ["full", "完璧"] : r >= 0.8 ? ["good", "十分"] : ["low", "不足"];
-  return `<span class="judge"><span class="jr">定着率 <b>${pct}%</b></span><b class="jl j-${k}">${label}</b></span>`;
+  const pct = Math.round(n / total * 100);
+  let [k, label] = judgeOf(n / total);
+  const tip = few && judgeOf((n + few) / total)[1] !== label ? `まだ5回解いていない問題が${few}問あり、解き重ねると判定が上がりうる` : "";
+  if (tip) { k = "none"; label = "判定不能"; }
+  return `<span class="judge"${tip ? ` title="${tip}"` : ""}><span class="jr">定着率 <b>${pct}%</b></span><b class="jl j-${k}">${label}</b></span>`;
 }
 /* 文法一覧で単元名の横に出す、その単元で扱う形（一覧だけで使い、問題の画面には出さない） */
 const GRAM_KEY = {
@@ -861,11 +865,12 @@ function grammarNav(units) {
     // 手を付けたセットの問題だけで見る（B・Cが未着手でも、Aの出来で判定できるように）
     const fs = g.list.map(firmState), on = fs.filter(f => f.st !== "none");
     const gn = on.reduce((a, f) => a + f.n, 0), gt = on.reduce((a, f) => a + f.total, 0);
+    const gfew = g.list.filter((u, k) => fs[k].st !== "none").reduce((a, u) => a + u.qs.filter(q => fewOf(q.id)).length, 0);
     return `<div class="unit grp${allDone ? " st-done" : ""}${now ? " now" : ""}"${now ? ` id="now"` : ""}>
         <span class="no">${allDone ? "✓" : pad(i + 1)}</span>
         <span class="t">${esc(a.title)}${GRAM_KEY[g.base] ? ` <span class="gkey">${esc(GRAM_KEY[g.base])}</span>` : ""}${now ? ` <span class="tag nowtag">次はここ</span>` : ""}</span>
         <span class="p">${esc(a.point.split("。")[0])}。</span>
-        ${judgeTag(gn, gt, !on.length)}
+        ${judgeTag(gn, gt, !on.length, gfew)}
         <span class="sets">${g.list.map(u => { const f = firmState(u);
           return `<a class="setlink st-${f.st}" href="#${u.id}"><b>${f.st === "done" ? "✓ " : ""}セット${u.set}</b><span>${f.st === "none" ? `未着手・${f.total}問` : `定着 ${f.n}/${f.total}${f.weak ? `・苦手 ${f.weak}` : ""}`}</span></a>`; }).join("")}</span>
       </div>`; }).join("");
@@ -891,6 +896,12 @@ function firmOf(id) {
   return quick >= FIRM_RATE ? "firm" : miss >= WEAK_RATE ? "weak" : "try";
 }
 const isFirm = id => firmOf(id) === "firm";
+// まだ直近5回ぶん解いていない問題（定着でも苦手でもない）。もっと解けば定着に変わりうる
+function fewOf(id) {
+  const x = SRS.map[id];
+  if (!x || firmOf(id) !== "try") return false;
+  return (x.att ? x.att.length : (x.hist || []).length) < FIRM_WIN;
+}
 function firmState(u) {
   const total = u.qs.length, ks = u.qs.map(q => firmOf(q.id));
   const n = ks.filter(k => k === "firm").length, weak = ks.filter(k => k === "weak").length, touched = ks.filter(k => k !== "none").length;
