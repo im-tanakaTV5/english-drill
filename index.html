@@ -126,7 +126,16 @@ details.point p{margin-top:6px;font-size:14px}
 .miss .m .ex{font-size:13px;color:var(--muted)}
 .copybox{display:grid;gap:10px;background:var(--sheet);border:1px solid var(--line);border-radius:8px;padding:14px}
 .copybox textarea{width:100%;min-height:110px;font-family:var(--f-num);font-size:12px;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:4px;padding:8px}
+.unit.grp .judge{grid-row:1/3;grid-column:3;display:flex;align-items:center;gap:10px;white-space:nowrap}
+.judge .jr{font-size:13px;color:var(--muted)}
+.judge .jr b{font-family:var(--f-num);font-size:16px;color:var(--ink)}
+.judge .jl{font-size:13px;padding:2px 10px;border-radius:999px;border:1px solid var(--line)}
+.jl.j-full{background:var(--ok);border-color:var(--ok);color:var(--sheet)}
+.jl.j-good{border-color:var(--ok);color:var(--ok)}
+.jl.j-low{border-color:var(--ng);color:var(--ng)}
+.jl.j-none{color:var(--muted);font-weight:400}
 @media (max-width:560px){
+  .unit.grp .judge{grid-row:auto;grid-column:2}
   .card{padding:18px 16px}
   .en{font-size:19px}
   .unit{grid-template-columns:2.6em minmax(0,1fr)}
@@ -816,16 +825,27 @@ function gramPosLine() {
   return `<div class="posline"><span class="saved">単元：${p.doneN} / ${p.total} 単元おわり</span>
     <a class="btn" href="#${p.next.id}" style="text-decoration:none">${p.nextSolved ? "続き" : "次"}は ${no}「${esc(p.next.title)}」</a></div>`;
 }
+/* 単元の判定：単元（手を付けたセットの全問）の定着率が9割以上で完璧、8割以上で十分、それより下は不足 */
+function judgeTag(n, total, untouched) {
+  if (untouched) return `<span class="judge"><span class="jr">定着率 —</span><b class="jl j-none">未着手</b></span>`;
+  const pct = Math.round(n / total * 100), r = n / total;
+  const [k, label] = r >= 0.9 ? ["full", "完璧"] : r >= 0.8 ? ["good", "十分"] : ["low", "不足"];
+  return `<span class="judge"><span class="jr">定着率 <b>${pct}%</b></span><b class="jl j-${k}">${label}</b></span>`;
+}
 function grammarNav(units) {
   const nextBase = SRS.state === "loading" ? null : (gramPos().next || {}).base;
   const groups = [];
   units.forEach(u => { let g = groups[groups.length - 1]; if (!g || g.base !== u.base) { g = {base: u.base, list: []}; groups.push(g); } g.list.push(u); });
   return groups.map((g, i) => { const a = g.list[0];
     const now = g.base === nextBase, allDone = g.list.every(u => firmState(u).st === "done");
+    // 手を付けたセットの問題だけで見る（B・Cが未着手でも、Aの出来で判定できるように）
+    const fs = g.list.map(firmState), on = fs.filter(f => f.st !== "none");
+    const gn = on.reduce((a, f) => a + f.n, 0), gt = on.reduce((a, f) => a + f.total, 0);
     return `<div class="unit grp${allDone ? " st-done" : ""}${now ? " now" : ""}"${now ? ` id="now"` : ""}>
         <span class="no">${allDone ? "✓" : pad(i + 1)}</span>
         <span class="t">${esc(a.title)}${now ? ` <span class="tag nowtag">次はここ</span>` : ""}</span>
         <span class="p">${esc(a.point.split("。")[0])}。</span>
+        ${judgeTag(gn, gt, !on.length)}
         <span class="sets">${g.list.map(u => { const f = firmState(u);
           return `<a class="setlink st-${f.st}" href="#${u.id}"><b>${f.st === "done" ? "✓ " : ""}セット${u.set}</b><span>${f.st === "none" ? `未着手・${f.total}問` : `定着 ${f.n}/${f.total}${f.weak ? `・苦手 ${f.weak}` : ""}`}</span></a>`; }).join("")}</span>
       </div>`; }).join("");
