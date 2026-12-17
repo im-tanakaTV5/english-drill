@@ -38,6 +38,11 @@ button{font:inherit;cursor:pointer}
 .eyebrow{font-size:12px;letter-spacing:.14em;color:var(--muted);font-weight:700}
 .lead{color:var(--muted);max-width:62ch}
 .tag{border:1px solid var(--line);border-radius:999px;padding:0 8px;font-size:12px;color:var(--muted);white-space:nowrap}
+.unitrow{flex:0 0 100%;display:flex}
+.unittag{position:relative;white-space:normal;text-align:left;background:transparent;font-family:inherit;line-height:inherit;cursor:pointer}
+.unittag::after{content:"";position:absolute;inset:-10px -4px}
+.unittag b{color:var(--mark);font-weight:500}
+.unittag span+b{margin-left:8px}
 .saved{font-size:12px;color:var(--muted)}
 .saved.ok{color:var(--ok)}
 .saved.ng{color:var(--warn)}
@@ -1145,6 +1150,10 @@ function startRetry(prev, items) {
   renderQ();
 }
 
+/* 文法の復習の単元名は答えのヒントになるので、ふだんは隠す。押すと出る・もう一度押すと隠れる（端末ごとに覚える） */
+const unitTagIn = u => LS.get("showUnit", false) ? `<span>${esc(u.title)}</span><b>隠す</b>` : `<b>単元名を出す</b>`;
+const unitTag = u => `<div class="unitrow"><button class="tag unittag" id="unittag" type="button">${unitTagIn(u)}</button></div>`;
+
 function renderQ() {
   clearInterval(tick);
   const {u, qi} = S.list[S.pos], q = u.qs[qi];
@@ -1194,7 +1203,8 @@ function renderQ() {
       <button class="skip" id="skip" type="button">分からない</button>`;
   }
   const total = S.list.length;
-  const sub = S.mode === "review" || S.mode === "weak" ? `<span class="tag">${esc(u.title)}</span>` : "";
+  const gramRev = S.mode === "review" && u.d === "grammar";
+  const sub = !gramRev && (S.mode === "review" || S.mode === "weak") ? `<span class="tag">${esc(u.title)}</span>` : "";
   app.innerHTML = `
     <div class="top">
       <a href="#" id="back">← 一覧</a>
@@ -1207,7 +1217,7 @@ function renderQ() {
     </div>
     <details class="point"><summary>${u.d === "vocab" ? "このグループのポイントを見る" : S.mode === "review" ? "この問題の単元のポイントを見る" : "この単元のポイントを見る"}</summary><p>${esc(u.point)}</p></details>
     <section class="card" id="card">
-      <div class="qhead"><span class="kind">${kindName(q.t, u.d)}</span>${sub}${q.t === "choice" ? `<span class="spacer"></span>${gramSayBtn()}<span class="clock" id="clock">0秒 / 目安${LIMIT}秒</span>` : ""}</div>
+      <div class="qhead"><span class="kind">${kindName(q.t, u.d)}</span>${sub}${q.t === "choice" ? `<span class="spacer"></span>${gramSayBtn()}<span class="clock" id="clock">0秒 / 目安${LIMIT}秒</span>` : ""}${gramRev ? unitTag(u) : ""}</div>
       ${body}
       <div id="fb"></div>
       <div class="actions" id="acts">
@@ -1219,6 +1229,8 @@ function renderQ() {
     </section>
     ${q.t === "card" ? `<div class="cardnav"><button class="btn" id="prev"${S.pos ? "" : " disabled"}>← 前へ</button><button class="btn" id="fwd" disabled>次へ →</button></div>` : ""}`;
   document.getElementById("back").onclick = e => { e.preventDefault(); location.hash = ""; home(); };
+  const ut = document.getElementById("unittag");
+  if (ut) ut.onclick = () => { LS.set("showUnit", !LS.get("showUnit", false)); ut.innerHTML = unitTagIn(u); };
   if (q.t === "card") { setupCard(q); return; }
   if (q.t === "choice") {
     document.getElementById("opts").onclick = e => { const b = e.target.closest(".opt"); if (b) check(false, +b.dataset.k); };
