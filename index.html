@@ -762,6 +762,24 @@ function dueList(d) {
   return Object.values(SRS.map).filter(x => x.due <= t && QBY[x.id] && QBY[x.id].u.d === d).sort((a, b) => a.due < b.due ? -1 : a.due > b.due ? 1 : a.id < b.id ? -1 : 1);
 }
 
+/* 苦手の単語：firmOf が weak の語だけ。今日まだ出していない語が先で、その中は直近5回のミスが多い順。
+   今日ここで出した語は後ろへ回し、解き直しても同じ20語が続かないようにする */
+const weakSeen = () => { const x = LS.get("weakSeen", {}); return x.d === today() ? x.ids : []; };
+function weakList() {
+  const seen = weakSeen();
+  const miss = id => { const x = SRS.map[id]; return (x.att ? x.att.map(a => !!a[0]) : (x.hist || []).map(h => h.ok)).slice(-FIRM_WIN).filter(ok => !ok).length; };
+  return Object.keys(SRS.map).filter(id => QBY[id] && QBY[id].u.d === "vocab" && firmOf(id) === "weak")
+    .map(id => ({id, at: seen.indexOf(id), n: miss(id)}))
+    .sort((a, b) => a.at - b.at || b.n - a.n || (a.id < b.id ? -1 : 1)).map(x => x.id);
+}
+/* 復習の日が来ている語は復習1回分として数える。まだの語は、思い出せても間隔を先に進めず、思い出せなかったときだけ翌日に戻す */
+function weakRecord(qid, ok) {
+  LS.set("weakSeen", {d: today(), ids: weakSeen().filter(x => x !== qid).concat(qid)});
+  if (SRS.state !== "ready") return false;
+  const cur = SRS.map[qid], due = !!cur && cur.due <= today();
+  return due || !ok ? srsRecord(qid, ok, due ? "review" : "weak") : false;
+}
+
 function norm(s) {
   s = String(s).normalize("NFKC").toLowerCase().replace(/[’‘`]/g, "'").replace(/　/g, " ");
   s = s.replace(/\be-mail/g, "email");
@@ -808,6 +826,7 @@ function route() {
   const id = location.hash.slice(1);
   const u = DATA.find(x => x.id === id);
   if (id === "review") startReview();
+  else if (id === "weak") startWeak();
   else if (u) startUnit(u);
   else home();
   window.scrollTo(0, 0);
@@ -1007,6 +1026,16 @@ function reviewPanel() {
     <a class="btn primary" href="#review" style="text-decoration:none">${due.length > n ? `${n}問解く（残り${due.length}問）` : `残り${due.length}問を解く`}</a>`;
 }
 
+function weakPanel() {
+  if (MODE !== "vocab" || SRS.state === "loading") return "";
+  const n = weakList().length, k = Math.min(BATCH, n);
+  if (!n) return `<section class="review"><div class="revbody"><b>苦手の単語はありません</b><p class="saved">思い出せなかった語が、ここにたまります。</p></div></section>`;
+  return `<section class="review"><div class="revbody">
+      <b>苦手の単語 ${n}語</b>
+      <p class="saved">間違いが多い語から順に出ます。2回続けて思い出せた語は、ここから外れます。</p></div>
+    <a class="btn primary" href="#weak" style="text-decoration:none">${n > k ? `${k}語解く（残り${n}語）` : `残り${n}語を解く`}</a></section>`;
+}
+
 const INTRO = {
   vocab: {eyebrow: "ターゲット1400 全1400語", h1: "英単語",
     lead: "英単語を見て、日本語の意味を頭の中で思い浮かべます。「意味を見る」で答えと例文を出し、思い出せたかどうかを自分で選びます。思い出せなかった語は翌日にまた出ます。1回20語です。例文と訳は、本とは別に作ったものです。",
@@ -1073,6 +1102,7 @@ function home() {
       <p class="lead">${esc(I.lead)}</p>
     </div>
     <section class="review" id="review">${reviewPanel()}</section>
+    ${weakPanel()}
     ${progressPanel()}
     ${timePanel()}
     ${audioPanel()}
@@ -1080,6 +1110,7 @@ function home() {
     <nav class="units">${MODE === "grammar" ? grammarNav(units) : vocabNav(units)}</nav>
     <div class="lead" style="font-size:13px;display:grid;gap:6px">
       <p>復習のしくみ：解いた問題は、正解するたびに 1日後 → 3日後 → 7日後 → 14日後 → 30日後 → 60日後 と間隔をあけて出てきます。復習で間違えた問題は、翌日からやり直しです。同じ日に何度解いても、予定が動くのはその日の最初の1回だけです。日付は朝4時で切り替わるので、夜中に解いた分は前の日の続きです。単語と文法の予定は別々です。</p>
+      ${MODE === "vocab" ? `<p>「苦手の単語」で解いたとき：復習の日が来ている語は、復習を1回したものとして数えます。まだの語は、思い出せても予定は変わらず、思い出せなかったら翌日にまた出ます。</p>` : ""}
       <p>${esc(I.note)}結果と復習の記録は自動で保存され、TOEIC対策部門が日付つきで読めます。</p>
     </div>
     ${syncBox()}`;
@@ -1099,6 +1130,14 @@ function startReview() {
   const due = dueList(MODE).slice(0, BATCH);
   if (!due.length) { location.hash = ""; home(); return; }
   S = {mode: "review", drill: MODE, title: MODE === "vocab" ? "今日の単語の復習" : "今日の文法の復習", lv: "復習", unit: null, list: due.map(x => QBY[x.id]), pos: 0, res: [], started: Date.now()};
+  renderQ();
+}
+function startWeak() {
+  if (SRS.state === "loading") { home(); return; }
+  setMode("vocab");
+  const ids = SRS.state === "ready" ? weakList().slice(0, BATCH) : [];
+  if (!ids.length) { location.hash = ""; home(); return; }
+  S = {mode: "weak", drill: "vocab", title: "苦手の単語", lv: "苦手", unit: null, list: ids.map(id => QBY[id]), pos: 0, res: [], started: Date.now()};
   renderQ();
 }
 function startRetry(prev, items) {
@@ -1155,7 +1194,7 @@ function renderQ() {
       <button class="skip" id="skip" type="button">分からない</button>`;
   }
   const total = S.list.length;
-  const sub = S.mode === "review" ? `<span class="tag">${esc(u.title)}</span>` : "";
+  const sub = S.mode === "review" || S.mode === "weak" ? `<span class="tag">${esc(u.title)}</span>` : "";
   app.innerHTML = `
     <div class="top">
       <a href="#" id="back">← 一覧</a>
@@ -1389,7 +1428,7 @@ function grade(ok) {
   const q = S.q;
   const secs = Math.round((Date.now() - S.qStart) / 1000);
   const prev = SRS.map[q.id] ? Object.assign({}, SRS.map[q.id]) : null;
-  const counted = S.mode !== "retry" && SRS.state === "ready" ? srsRecord(q.id, ok, S.mode) : false;
+  const counted = S.mode === "weak" ? weakRecord(q.id, ok) : S.mode !== "retry" && SRS.state === "ready" ? srsRecord(q.id, ok, S.mode) : false;
   srsTally(q.id, ok, null);
   S.res[S.pos] = {ok, given: ok ? "" : "思い出せなかった", self: false, secs, counted, prev};
   S.phase = "checked";
@@ -1453,28 +1492,30 @@ function result() {
   const avg = ch.length ? Math.round(ch.reduce((s, p) => s + r(p).secs, 0) / ch.length) : null;
   const now = new Date();
   const local = `${localDate(now)} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
-  const isRev = mode === "review";
+  const isRev = mode === "review", isWeak = mode === "weak";
   const no = S.unit ? unitNo(S.unit) : "--";
-  const head = isRev ? `${NAME[S.drill]} 今日の復習` : `${NAME[S.drill]} ${no} ${S.title}${mode === "retry" ? "（間違えた問題のみ）" : ""}`;
+  const head = isRev ? `${NAME[S.drill]} 今日の復習` : `${NAME[S.drill]} ${S.unit ? no + " " : ""}${S.title}${mode === "retry" ? "（間違えた問題のみ）" : ""}`;
   const lines = [`${head} ${local}`, (isRev ? `覚えていた ${okN}/${list.length}` : `正解 ${okN}/${list.length}`) + (avg !== null ? `／本番形式の平均 ${avg}秒` : "")];
   if (wrong.length) {
     lines.push(isRev ? "忘れていた問題:" : "間違えた問題:");
     wrong.forEach(p => { const q = qAt(p); if (q.t === "card") { lines.push(`- ${q.id} ${q.word} ${q.kana} [${(q.pos || []).join("/")}]（${q.mean}）`); return; } lines.push(`- ${q.id} [${kindName(q.t, S.drill)}] ${q.en || q.ja} ／ 答え: ${r(p).given || "（答えを見た）"} ／ 正解: ${answerText(q)}`); });
   }
   const remain = isRev ? dueList(S.drill).length : 0;
+  const weakN = isWeak ? weakList().length : 0;
   app.innerHTML = `
     <div class="top"><a href="#" id="back">← 一覧</a></div>
     <div style="display:grid;gap:6px">
       <div class="eyebrow">${esc(S.lv)}${S.unit ? ` · ${no}` : ""}</div>
       <h1 style="font-size:26px">${esc(S.title)}</h1>
     </div>
-    <div class="score"><span class="big">${okN} / ${list.length}</span><span style="color:var(--muted)">${isRev ? `覚えていた ${okN}問・忘れていた ${wrong.length}問です。忘れていた問題は明日もう一度出ます。${remain ? `今日の復習はあと${remain}問です。` : "今日の復習はこれでおしまいです。"}` : wrong.length ? `間違えた問題は ${wrong.length}問です。` : "全問正解です。"}</span></div>
+    <div class="score"><span class="big">${okN} / ${list.length}</span><span style="color:var(--muted)">${isRev ? `覚えていた ${okN}問・忘れていた ${wrong.length}問です。忘れていた問題は明日もう一度出ます。${remain ? `今日の復習はあと${remain}問です。` : "今日の復習はこれでおしまいです。"}` : isWeak ? `思い出せた ${okN}語・思い出せなかった ${wrong.length}語です。${weakN ? `苦手の単語はあと${weakN}語です。2回続けて思い出せた語は外れます。` : "苦手の単語はなくなりました。"}` : wrong.length ? `間違えた問題は ${wrong.length}問です。` : "全問正解です。"}</span></div>
     <div class="split">${Object.keys(KIND).filter(t => byKind[t]).map(t => `<div><b>${kindName(t, S.drill)}</b><span>${byKind[t][0]} / ${byKind[t][1]}</span></div>`).join("")}
       ${avg !== null ? `<div><b>本番形式の平均</b><span>${avg}秒</span></div>` : ""}</div>
     <p class="saved" id="saved">結果を保存しています…</p>
     <div class="actions">
       ${remain ? `<a class="btn primary" href="#review" id="more" style="text-decoration:none">残りの復習 ${remain}問へ</a>` : ""}
-      ${wrong.length ? `<button class="btn ${remain ? "" : "primary"}" id="retry">${isRev ? "忘れていた" : "間違えた"} ${wrong.length}問だけもう一度</button>` : ""}
+      ${weakN ? `<a class="btn primary" href="#weak" id="moreweak" style="text-decoration:none">苦手の単語 ${weakN}語へ</a>` : ""}
+      ${wrong.length ? `<button class="btn ${remain || weakN ? "" : "primary"}" id="retry">${isWeak ? `思い出せなかった ${wrong.length}語` : `${isRev ? "忘れていた" : "間違えた"} ${wrong.length}問`}だけもう一度</button>` : ""}
       ${S.unit && mode === "learn" ? `<button class="btn" id="again">最初からもう一度</button>` : ""}
     </div>
     ${wrong.length && SRS.state === "ready" && mode !== "retry" ? `<p class="saved">もう一度解いても、復習の予定は変わりません（その日の最初の1回で決まります）。</p>` : ""}
@@ -1494,6 +1535,7 @@ function result() {
   document.getElementById("back").onclick = e => { e.preventDefault(); location.hash = ""; home(); };
   const ag = document.getElementById("again"); if (ag) ag.onclick = () => { startUnit(prevS.unit); window.scrollTo(0, 0); };
   const mo = document.getElementById("more"); if (mo) mo.onclick = e => { e.preventDefault(); if (location.hash === "#review") startReview(); else location.hash = "review"; window.scrollTo(0, 0); };
+  const mw = document.getElementById("moreweak"); if (mw) mw.onclick = e => { e.preventDefault(); if (location.hash === "#weak") startWeak(); else location.hash = "weak"; window.scrollTo(0, 0); };
   const rt = document.getElementById("retry"); if (rt) rt.onclick = () => { startRetry(prevS, wrong.map(p => list[p])); window.scrollTo(0, 0); };
   document.getElementById("copy").onclick = () => {
     const ta = document.getElementById("out"), msg = document.getElementById("copied");
@@ -1502,7 +1544,7 @@ function result() {
   };
   window.scrollTo(0, 0);
   save({
-    v: 3, drill: DRILL[S.drill], unit: S.unit ? S.unit.id : "review", unitNo: no, title: S.title,
+    v: 3, drill: DRILL[S.drill], unit: S.unit ? S.unit.id : S.lv === "苦手" ? "weak" : "review", unitNo: no, title: S.title,
     scope: mode === "learn" ? "all" : mode, at: now.toISOString(), local,
     correct: okN, total: list.length, totalSecs: Math.round((Date.now() - S.started) / 1000),
     byKind: Object.fromEntries(Object.entries(byKind).map(([k, v]) => [k, {correct: v[0], total: v[1]}])),
@@ -1514,7 +1556,7 @@ function result() {
 route();
 audioInit().then(() => { if (!S) audioBoxRefresh(); });
 loadSrs().then(() => {
-  if (location.hash === "#review" && (!S || S.mode !== "review")) route();
+  if ((location.hash === "#review" && (!S || S.mode !== "review")) || (location.hash === "#weak" && !S)) route();
   else if (!S) home();
 });
 </script>
