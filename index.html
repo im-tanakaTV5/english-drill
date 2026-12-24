@@ -762,9 +762,13 @@ function srsTally(qid, ok, secs) {
   x.att = (x.att || []).slice(-19).concat([[ok ? 1 : 0, secs]]);
   srsWrite(qid);
 }
+/* 単語の復習は、最後に思い出せなかった語（段階0）だけを1日20語まで。思い出せた語は復習に出さない。文法は今までどおり全部出す */
+const inReview = x => QBY[x.id].u.d !== "vocab" || x.stage === 0;
+const reviewedToday = d => Object.values(SRS.map).filter(x => QBY[x.id] && QBY[x.id].u.d === d && x.last === today() && x.hist && x.hist.length && x.hist[x.hist.length - 1].k === "review").length;
 function dueList(d) {
   const t = today();
-  return Object.values(SRS.map).filter(x => x.due <= t && QBY[x.id] && QBY[x.id].u.d === d).sort((a, b) => a.due < b.due ? -1 : a.due > b.due ? 1 : a.id < b.id ? -1 : 1);
+  const due = Object.values(SRS.map).filter(x => x.due <= t && QBY[x.id] && QBY[x.id].u.d === d && inReview(x)).sort((a, b) => a.due < b.due ? -1 : a.due > b.due ? 1 : a.id < b.id ? -1 : 1);
+  return d === "vocab" ? due.slice(0, Math.max(0, BATCH - reviewedToday(d))) : due;
 }
 
 /* 苦手の単語：firmOf が weak の語だけ。今日まだ出していない語が先で、その中は直近5回のミスが多い順。
@@ -1014,12 +1018,13 @@ function reviewPanel() {
   const due = dueList(MODE), all = Object.values(SRS.map).filter(x => QBY[x.id] && QBY[x.id].u.d === MODE);
   const what = MODE === "vocab" ? "20語のまとまりを1つ" : "単元を1つ";
   if (!all.length) return `<div style="display:grid;gap:4px"><b>今日の復習はまだありません</b><p class="saved">${what}解くと、解いた問題が翌日から復習に回ります。</p>${syncLine()}</div>`;
-  const t = today();
-  const doneN = all.filter(x => x.last === t && x.hist && x.hist.length && x.hist[x.hist.length - 1].k === "review").length;
+  const isV = MODE === "vocab", doneN = reviewedToday(MODE);
   if (!due.length) {
-    const nextDay = all.map(x => x.due).sort()[0];
-    const nextN = all.filter(x => x.due === nextDay).length;
-    return `<div style="display:grid;gap:4px"><b>${doneN ? `今日の復習はおしまいです（${doneN}問）` : "今日の復習はありません"}</b><p class="saved">次の復習は ${md(nextDay)} に ${nextN}問です。</p>${syncLine()}</div>`;
+    // 単語は1日の上限で残した分も次の日に回る
+    const pool = all.filter(inReview), tomorrow = addDays(today(), 1);
+    const first = pool.map(x => x.due).sort()[0], nextDay = first > tomorrow ? first : tomorrow;
+    const n = pool.filter(x => x.due <= nextDay).length, nextN = isV ? Math.min(BATCH, n) : n;
+    return `<div style="display:grid;gap:4px"><b>${doneN ? `今日の復習はおしまいです（${doneN}問）` : "今日の復習はありません"}</b><p class="saved">${pool.length ? `次の復習は ${md(nextDay)} に ${nextN}問です。` : "思い出せなかった語は残っていません。"}</p>${syncLine()}</div>`;
   }
   const byUnit = {};
   due.forEach(x => { const u = QBY[x.id].u.title; byUnit[u] = (byUnit[u] || 0) + 1; });
@@ -1027,6 +1032,7 @@ function reviewPanel() {
   return `<div class="revbody">
       <b>今日の復習 あと${due.length}問</b>
       ${doneN ? `<div class="track"><i style="width:${doneN / sum * 100}%"></i></div><p class="saved">${doneN} / ${sum}問 おわり。0問になったら今日はおしまいです。</p>` : `<p class="saved">0問になったら今日はおしまいです。</p>`}
+      ${isV ? `<p class="saved">思い出せなかった語だけを、1日${BATCH}問まで出します。</p>` : ""}
       <p class="saved">${Object.entries(byUnit).map(([k, v]) => `${esc(k)} ${v}`).join("・")}</p>${syncLine()}</div>
     <a class="btn primary" href="#review" style="text-decoration:none">${due.length > n ? `${n}問解く（残り${due.length}問）` : `残り${due.length}問を解く`}</a>`;
 }
@@ -1043,7 +1049,7 @@ function weakPanel() {
 
 const INTRO = {
   vocab: {eyebrow: "ターゲット1400 全1400語", h1: "英単語",
-    lead: "英単語を見て、日本語の意味を頭の中で思い浮かべます。「意味を見る」で答えと例文を出し、思い出せたかどうかを自分で選びます。思い出せなかった語は翌日にまた出ます。1回20語です。例文と訳は、本とは別に作ったものです。",
+    lead: "英単語を見て、日本語の意味を頭の中で思い浮かべます。「意味を見る」で答えと例文を出し、思い出せたかどうかを自分で選びます。思い出せなかった語だけが、次の日からの復習に出ます。1回20語です。例文と訳は、本とは別に作ったものです。",
     how: [["英単語を見る", "カタカナの読みと品詞の記号が下に付いている。意味を頭の中で思い浮かべる（書かなくてよい）"], ["意味を見る", "答えと例文を確かめて「思い出せた」か「思い出せなかった」を選ぶ"], ["品詞の記号", "v 動詞　n 名詞　adj 形容詞　adv 副詞　prep 前置詞　conj 接続詞。色の濃い記号がその語のおもな品詞で、薄いものはほかの使い方"], ["発音を聞く", "読みの横のスピーカーを押すと、本の音声でその語だけが流れる（Pキーでも鳴る）。音声は下の「発音の音声」で端末ごとに1回入れる"]],
     note: "600番の語は、スクショが届きしだい足します。"},
   grammar: {eyebrow: "TOEIC L&R に向けた中学文法", h1: "中学文法",
@@ -1114,8 +1120,8 @@ function home() {
     <div class="how">${I.how.map(([b, t]) => `<div><b>${esc(b)}</b><span>${esc(t)}</span></div>`).join("")}</div>
     <nav class="units">${MODE === "grammar" ? grammarNav(units) : vocabNav(units)}</nav>
     <div class="lead" style="font-size:13px;display:grid;gap:6px">
-      <p>復習のしくみ：解いた問題は、正解するたびに 1日後 → 3日後 → 7日後 → 14日後 → 30日後 → 60日後 と間隔をあけて出てきます。復習で間違えた問題は、翌日からやり直しです。同じ日に何度解いても、予定が動くのはその日の最初の1回だけです。日付は朝4時で切り替わるので、夜中に解いた分は前の日の続きです。単語と文法の予定は別々です。</p>
-      ${MODE === "vocab" ? `<p>「苦手の単語」で解いたとき：復習の日が来ている語は、復習を1回したものとして数えます。まだの語は、思い出せても予定は変わらず、思い出せなかったら翌日にまた出ます。</p>` : ""}
+      ${MODE === "vocab" ? `<p>復習のしくみ：思い出せなかった語だけが、次の日から復習に出ます。1日${BATCH}問までで、入りきらない語は次の日に回ります。復習で思い出せた語は、復習から外れます。日付は朝4時で切り替わるので、夜中に解いた分は前の日の続きです。</p>` : `<p>復習のしくみ：解いた問題は、正解するたびに 1日後 → 3日後 → 7日後 → 14日後 → 30日後 → 60日後 と間隔をあけて出てきます。復習で間違えた問題は、翌日からやり直しです。同じ日に何度解いても、予定が動くのはその日の最初の1回だけです。日付は朝4時で切り替わるので、夜中に解いた分は前の日の続きです。単語と文法の予定は別々です。</p>`}
+      ${MODE === "vocab" ? `<p>「苦手の単語」で解いたとき：復習の日が来ている語は、復習を1回したものとして数えます。まだの語は、思い出せても予定は変わらず、思い出せなかったら次の日から復習に出ます。</p>` : ""}
       <p>${esc(I.note)}結果と復習の記録は自動で保存され、TOEIC対策部門が日付つきで読めます。</p>
     </div>
     ${syncBox()}`;
@@ -1412,7 +1418,7 @@ function setupCard(q) {
   if (r) {
     S.phase = "checked";
     showBack();
-    document.getElementById("fb").innerHTML = `<div class="fb ${r.ok ? "ok" : "ng"}"><span class="v">${r.ok ? "○ 思い出せた" : "✗ 思い出せなかった"}</span>${r.counted && SRS.map[q.id] ? `<span class="alt">次の復習：${md(SRS.map[q.id].due)}</span>` : ""}</div>`;
+    document.getElementById("fb").innerHTML = `<div class="fb ${r.ok ? "ok" : "ng"}"><span class="v">${r.ok ? "○ 思い出せた" : "✗ 思い出せなかった"}</span>${r.counted && SRS.map[q.id] && inReview(SRS.map[q.id]) ? `<span class="alt">次の復習：${md(SRS.map[q.id].due)}</span>` : ""}</div>`;
     document.getElementById("fwd").disabled = S.pos >= S.list.length - 1;
   }
 }
@@ -1520,7 +1526,7 @@ function result() {
       <div class="eyebrow">${esc(S.lv)}${S.unit ? ` · ${no}` : ""}</div>
       <h1 style="font-size:26px">${esc(S.title)}</h1>
     </div>
-    <div class="score"><span class="big">${okN} / ${list.length}</span><span style="color:var(--muted)">${isRev ? `覚えていた ${okN}問・忘れていた ${wrong.length}問です。忘れていた問題は明日もう一度出ます。${remain ? `今日の復習はあと${remain}問です。` : "今日の復習はこれでおしまいです。"}` : isWeak ? `思い出せた ${okN}語・思い出せなかった ${wrong.length}語です。${weakN ? `苦手の単語はあと${weakN}語です。2回続けて思い出せた語は外れます。` : "苦手の単語はなくなりました。"}` : wrong.length ? `間違えた問題は ${wrong.length}問です。` : "全問正解です。"}</span></div>
+    <div class="score"><span class="big">${okN} / ${list.length}</span><span style="color:var(--muted)">${isRev ? `覚えていた ${okN}問・忘れていた ${wrong.length}問です。${S.drill === "vocab" ? "忘れていた語は、明日からの復習にまた出ます。" : "忘れていた問題は明日もう一度出ます。"}${remain ? `今日の復習はあと${remain}問です。` : "今日の復習はこれでおしまいです。"}` : isWeak ? `思い出せた ${okN}語・思い出せなかった ${wrong.length}語です。${weakN ? `苦手の単語はあと${weakN}語です。2回続けて思い出せた語は外れます。` : "苦手の単語はなくなりました。"}` : wrong.length ? `間違えた問題は ${wrong.length}問です。` : "全問正解です。"}</span></div>
     <div class="split">${Object.keys(KIND).filter(t => byKind[t]).map(t => `<div><b>${kindName(t, S.drill)}</b><span>${byKind[t][0]} / ${byKind[t][1]}</span></div>`).join("")}
       ${avg !== null ? `<div><b>本番形式の平均</b><span>${avg}秒</span></div>` : ""}</div>
     <p class="saved" id="saved">結果を保存しています…</p>
