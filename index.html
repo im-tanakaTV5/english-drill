@@ -546,6 +546,9 @@ function tauBoxInner() {
 function tauBoxRefresh() {
   const box = document.getElementById("taubox");
   if (!box) return;
+  // まだ入れていない端末では、いちばん上に出す
+  const rev = document.getElementById("review");
+  if (rev && AU.state !== "checking" && !tauCount() && !TAU.busy) rev.before(box);
   box.innerHTML = tauBoxInner();
   const f = document.getElementById("taufile"), c = document.getElementById("tauclear"), a = document.getElementById("tauauto");
   if (f) f.onchange = () => { if (f.files.length) importTau([...f.files]); };
