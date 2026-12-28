@@ -801,11 +801,52 @@ function srsWrite(qid) {
   LS.set("pendSrs", pend);
   LS.set("srs", SRS.map);
 }
-let flushing = null;
+let flushing = null, flushMore = false;
+// 送っている間に次の答えが入ったら、終わったあとにもう一度送る
 function flush() {
-  if (!flushing) flushing = doFlush().finally(() => { flushing = null; });
+  if (flushing) { flushMore = true; return flushing; }
+  flushing = (async () => {
+    let r;
+    do { flushMore = false; r = await doFlush(); } while (flushMore);
+    return r;
+  })().finally(() => { flushing = null; });
   return flushing;
 }
+/* 解答の記録は1セット1ファイル。1問ごとに中身を足して同じファイルへ上書きする */
+function queueAtt(file, rec) {
+  const rest = LS.get("pendAtt", []).filter(x => x.file !== file);
+  return LS.set("pendAtt", rest.concat([{file, rec}]));
+}
+async function putAtt(a) {
+  const path = "contents/attempts/" + a.file;
+  for (let i = 0; i < 4; i++) {
+    const known = LS.get("attSha", {}), sha = known.file === a.file ? known.sha : "";
+    const r = await gh(path, {method: "PUT", body: JSON.stringify(Object.assign({message: `記録 ${a.file}`, content: b64(JSON.stringify(a.rec, null, 1))}, sha ? {sha} : {}))});
+    if (r.ok) { LS.set("attSha", {file: a.file, sha: (await r.json()).content.sha}); return; }
+    if (r.status !== 409 && r.status !== 422) throw new Error("attempt " + r.status);
+    const c = await gh(path);
+    if (c.ok) LS.set("attSha", {file: a.file, sha: (await c.json()).sha});
+    else if (c.status === 404) LS.del("attSha");
+    else throw new Error("attempt " + c.status);
+  }
+  throw new Error("attempt conflict");
+}
+// 続けて答えている間は少し待ってまとめて送る（最長20秒）。一覧に戻る・画面を離れるときはすぐ送る
+let sendTimer = null, sendFrom = 0;
+function sendSoon() {
+  if (!token()) return;
+  const now = Date.now();
+  if (!sendTimer) sendFrom = now;
+  clearTimeout(sendTimer);
+  sendTimer = setTimeout(sendNow, Math.max(0, Math.min(4000, sendFrom + 20000 - now)));
+}
+function sendNow() {
+  if (!sendTimer) return;
+  clearTimeout(sendTimer); sendTimer = null;
+  flush().catch(() => {});
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") sendNow(); });
+window.addEventListener("pagehide", sendNow);
 async function doFlush() {
   if (!token()) return "off";
   for (let round = 0; round < 3; round++) {
@@ -830,9 +871,8 @@ async function doFlush() {
     }
     if (conflict) continue;
     for (const a of LS.get("pendAtt", [])) {
-      const r = await gh("contents/attempts/" + a.file, {method: "PUT", body: JSON.stringify({message: `記録 ${a.file}`, content: b64(JSON.stringify(a.rec, null, 1))})});
-      if (!r.ok && r.status !== 422) throw new Error("attempt " + r.status);
-      LS.set("pendAtt", LS.get("pendAtt", []).filter(x => x.file !== a.file));
+      await putAtt(a);
+      LS.set("pendAtt", LS.get("pendAtt", []).filter(x => x.file !== a.file || JSON.stringify(x.rec) !== JSON.stringify(a.rec)));
     }
     SYNC.state = "ok";
     return "ok";
@@ -1367,7 +1407,7 @@ function bindSync() {
   if (dl) dl.onclick = () => { LS.del("token"); SYNC.state = "off"; home(); };
 }
 function home() {
-  stopGram(); S = null; clearInterval(tick);
+  stopGram(); S = null; clearInterval(tick); sendNow();
   const I = INTRO[MODE], units = DATA.filter(u => u.d === MODE);
   app.innerHTML = `
     <div class="modes" role="tablist" aria-label="勉強するもの">
@@ -1634,6 +1674,7 @@ function check(gaveUp, pick) {
   const counted = S.mode !== "retry" && SRS.state === "ready" ? srsRecord(q.id, ok, S.mode, q.t === "choice" ? secs : null) : false;
   srsTally(q.id, ok, secs);
   S.res[S.pos] = {ok, given: gaveUp ? "" : g, self: false, secs, counted, prev};
+  keep();
   S.phase = "checked";
   const fb = document.getElementById("fb");
   // 答えたら、正解でも間違いでも問題文のすぐ下に訳を出す
@@ -1657,6 +1698,7 @@ function check(gaveUp, pick) {
   if (self) self.onclick = () => {
     const r = S.res[S.pos];
     r.ok = true; r.self = true;
+    keep();
     if (r.counted) {
       if (r.prev) SRS.map[q.id] = r.prev; else delete SRS.map[q.id];
       srsRecord(q.id, true, S.mode);
@@ -1721,6 +1763,7 @@ function grade(ok) {
   const counted = S.mode === "weak" ? weakRecord(q.id, ok) : S.mode !== "retry" && SRS.state === "ready" ? srsRecord(q.id, ok, S.mode) : false;
   srsTally(q.id, ok, null);
   S.res[S.pos] = {ok, given: ok ? "" : "思い出せなかった", self: false, secs, counted, prev};
+  keep();
   S.phase = "checked";
   next();
 }
@@ -1751,9 +1794,32 @@ document.addEventListener("keydown", e => {
   if (S.phase === "answer") { if (S.q.t !== "choice") check(false); } else next();
 });
 
+/* このセットの記録。done が false の間は、答えた問題だけを数えて partial を付ける。間違えた問題は選んだ答え（given）も残す */
+const attFile = () => `${new Date(S.started).toISOString().replace(/[:.]/g, "-")}_${DRILL[S.drill]}.json`;
+function makeRec(done) {
+  const {list, res, mode} = S;
+  const pos = list.map((_, p) => p).filter(p => done || res[p]);
+  const r = p => res[p] || {ok: false, given: "", self: false, secs: 0};
+  const qAt = p => list[p].u.qs[list[p].qi];
+  const byKind = {};
+  pos.forEach(p => { const k = byKind[qAt(p).t] = byKind[qAt(p).t] || {correct: 0, total: 0}; k.total++; if (r(p).ok) k.correct++; });
+  const ch = pos.filter(p => qAt(p).t === "choice");
+  const now = new Date();
+  return {
+    v: 3, drill: DRILL[S.drill], unit: S.unit ? S.unit.id : S.lv === "苦手" ? "weak" : "review", unitNo: S.unit ? unitNo(S.unit) : "--", title: S.title,
+    scope: mode === "learn" ? "all" : mode, at: now.toISOString(), local: `${localDate(now)} ${pad(now.getHours())}:${pad(now.getMinutes())}`,
+    ...(done ? {} : {partial: true, planned: list.length}),
+    correct: pos.filter(p => r(p).ok).length, total: pos.length, totalSecs: Math.round((Date.now() - S.started) / 1000),
+    byKind, choiceAvgSecs: ch.length ? Math.round(ch.reduce((s, p) => s + r(p).secs, 0) / ch.length) : null,
+    items: pos.map(p => { const q = qAt(p), x = r(p); return {id: q.id, t: q.t, ok: x.ok, self: x.self, secs: x.secs, srs: !!x.counted, ...(x.given === SKIP ? {skip: true} : {}), ...(x.ok ? {} : {given: x.given})}; })
+  };
+}
+// 1問答えるたびに呼ぶ。途中でやめても、そこまでの答えが残る
+function keep() { queueAtt(attFile(), makeRec(false)); sendSoon(); }
+
 async function save(rec, el) {
-  const file = `${rec.at.replace(/[:.]/g, "-")}_${rec.drill}.json`;
-  const stored = LS.set("pendAtt", LS.get("pendAtt", []).concat([{file, rec}]));
+  clearTimeout(sendTimer); sendTimer = null;
+  const stored = queueAtt(attFile(), rec);
   if (!token()) {
     el.className = "saved ng";
     el.textContent = stored ? "この端末にだけ保存しました。ホームの「記録の同期」を設定すると、TOEIC対策部門にも届きます。" : "保存できませんでした。下の結果をコピーしてチャットに貼ってください。";
@@ -1833,14 +1899,7 @@ function result() {
     try { navigator.clipboard.writeText(ta.value).then(() => { msg.textContent = "コピーしました"; }, fallback); } catch (e) { fallback(); }
   };
   window.scrollTo(0, 0);
-  save({
-    v: 3, drill: DRILL[S.drill], unit: S.unit ? S.unit.id : S.lv === "苦手" ? "weak" : "review", unitNo: no, title: S.title,
-    scope: mode === "learn" ? "all" : mode, at: now.toISOString(), local,
-    correct: okN, total: list.length, totalSecs: Math.round((Date.now() - S.started) / 1000),
-    byKind: Object.fromEntries(Object.entries(byKind).map(([k, v]) => [k, {correct: v[0], total: v[1]}])),
-    choiceAvgSecs: avg,
-    items: pos.map(p => { const q = qAt(p), x = r(p); return {id: q.id, t: q.t, ok: x.ok, self: x.self, secs: x.secs, srs: !!x.counted, ...(x.given === SKIP ? {skip: true} : {}), ...(x.ok ? {} : {given: x.given})}; })
-  }, document.getElementById("saved")).then(() => flushTime(false));
+  save(makeRec(true), document.getElementById("saved")).then(() => flushTime(false));
 }
 
 route();
