@@ -562,8 +562,94 @@ function tauBoxRefresh() {
   if (c) c.onclick = tauClear;
   if (a) a.onchange = () => LS.set("tauAuto", a.checked);
 }
+/* TOEIC単語：朝日新聞出版の本の音声（100語ほどで1本 TOEIC_kin_kaitei_en<番号>.mp3）。これも端末の中にだけ入れる。
+   q.au＝[何本目, 開始バイト, 終了バイト]。1本が12分あるので波形にほどかず、その語の所だけ mp3 のまま切り出して流す */
+const PAU_PAGE = "https://publications.asahi.com/product/25791.html";
+const PAU = {busy: false, msg: "", clips: {}};
+const pauName = q => `TOEIC_kin_kaitei_en${String(q.au[0]).padStart(2, "0")}.mp3`;
+const pauQs = () => DATA.filter(u => u.d === "tvocab").flatMap(u => u.qs).filter(q => q.au);
+const pauCount = () => pauQs().filter(q => AU.have.has(pauName(q))).length;
+const hasPau = q => !!q && q.id[0] === "p" && !!q.au && AU.have.has(pauName(q));
+const pauAuto = () => LS.get("pauAuto", true);
+function pauClip(q) {
+  if (PAU.clips[q.id]) return PAU.clips[q.id];
+  const p = adbDo("readonly", st => st.get(pauName(q))).then(ab => {
+    if (!ab) throw new Error("音声がこの端末にありません");
+    return URL.createObjectURL(new Blob([new Uint8Array(ab, q.au[1], q.au[2] - q.au[1])], {type: "audio/mpeg"}));
+  });
+  p.catch(() => { delete PAU.clips[q.id]; });
+  return PAU.clips[q.id] = p;
+}
+function pauForget(keep) {
+  Object.keys(PAU.clips).forEach(k => { if (!keep.includes(k)) { PAU.clips[k].then(u => URL.revokeObjectURL(u)).catch(() => {}); delete PAU.clips[k]; } });
+}
+function playPau(q, btn) {
+  if (!AU.el) AU.el = new Audio();
+  const el = AU.el, my = ++TAU.seq, off = () => { if (btn) btn.classList.remove("on"); };
+  unlockAudio();
+  if (btn) btn.classList.add("on");
+  pauClip(q).then(url => {
+    if (my !== TAU.seq) return;
+    el.src = url; el.onended = off;
+    return el.play();
+  }).catch(off);
+}
+// カードが出たら流す（印を付け終えたカードに戻ったときは流さない）。次の語の音声も先に作っておく
+function autoPau() {
+  const q = S.q, nx = S.list[S.pos + 1], nq = nx && nx.u.qs[nx.qi];
+  if (!hasPau(q)) return;
+  pauForget([q.id, nq ? nq.id : ""]);
+  if (pauAuto() && !S.res[S.pos]) playPau(q, document.querySelector(".cardmeta .say"));
+  else pauClip(q).catch(() => {});
+  if (hasPau(nq)) pauClip(nq).catch(() => {});
+}
+async function importPau(files) {
+  PAU.busy = true; PAU.msg = "読み込んでいます…"; pauBoxRefresh();
+  try {
+    // 使う分（写真を取り込んだ番号の入っている mp3）だけを入れる
+    const need = new Set(pauQs().map(pauName)), use = (await mp3sOf(files)).filter(([n]) => need.has(n));
+    if (!use.length) throw new Error("この本の音声が見つかりませんでした。朝日新聞出版のページの「英語のみ」のzip（kin_kaitei_en.zip）を選んでください");
+    for (const [n, read] of use) {
+      const ab = await read();
+      await adbDo("readwrite", st => st.put(ab, n));
+      AU.have.add(n);
+    }
+    keepStorage(); PAU.msg = "";
+  } catch (e) { PAU.msg = (e && e.message) || "読み込めませんでした"; }
+  PAU.busy = false; pauBoxRefresh();
+}
+async function pauClear() {
+  const ks = [...AU.have].filter(k => k.startsWith("TOEIC_kin_kaitei_en"));
+  try { await adbDo("readwrite", st => { ks.forEach(k => st.delete(k)); }); } catch (e) {}
+  ks.forEach(k => AU.have.delete(k)); pauForget([]); PAU.msg = ""; pauBoxRefresh();
+}
+function pauBoxInner() {
+  if (AU.state === "checking") return "";
+  const n = pauCount(), all = pauQs().length, msg = PAU.msg ? `<p class="saved${PAU.busy ? "" : " ng"}">${esc(PAU.msg)}</p>` : "";
+  if (PAU.busy) return `<b>フレーズの音声</b>${msg}`;
+  const pick = label => `<label class="btn${n === all ? " ghost" : " primary"} filebtn">${label}<input type="file" id="paufile" accept=".zip,.mp3,application/zip,audio/mpeg" multiple hidden></label>`;
+  if (n) return `<b>フレーズの音声</b>
+    <label class="autoline"><input type="checkbox" id="pauauto"${pauAuto() ? " checked" : ""}>カードが出たら自動で流す</label>
+    ${n < all ? `<p class="saved">増えた分（${all - n}語）の音声がまだ入っていません。同じzipをもう一度選んでください。</p><div class="posline" style="border:0;padding:0">${pick("zipを選ぶ")}</div>` : `<details><summary class="saved">この端末に入っています（${n}語分）</summary>
+      <p class="saved">音声はこのブラウザの中にだけあり、どこにも送っていません。ブラウザのデータを消したときは、もう一度zipを選んでください。</p>
+      <div class="posline">${pick("zipを選び直す")}<button class="btn ghost" id="pauclear">この端末から消す</button></div></details>`}${msg}`;
+  return `<b>フレーズの音声を入れる</b>
+    <p class="saved">朝日新聞出版の<a href="${PAU_PAGE}" target="_blank" rel="noopener">本のページ</a>で「英語のみ」の zip（kin_kaitei_en.zip・約59MB）を保存して、ここで選びます。各端末で1回だけです。音声はこの端末のブラウザの中にだけ入り、どこにも送りません。</p>
+    <div class="posline" style="border:0;padding:0">${pick("zipを選ぶ")}</div>${msg}`;
+}
+function pauBoxRefresh() {
+  const box = document.getElementById("paubox");
+  if (!box) return;
+  const rev = document.getElementById("review");
+  if (rev && AU.state !== "checking" && !pauCount() && !PAU.busy) rev.before(box);
+  box.innerHTML = pauBoxInner();
+  const f = document.getElementById("paufile"), c = document.getElementById("pauclear"), a = document.getElementById("pauauto");
+  if (f) f.onchange = () => { if (f.files.length) importPau([...f.files]); };
+  if (c) c.onclick = pauClear;
+  if (a) a.onchange = () => LS.set("pauAuto", a.checked);
+}
 // 出題と同時に鳴らすには、その前のタップで音を解錠しておく必要がある（iPhone）
-document.addEventListener("click", () => { if (MODE === "tgrammar" && tauAuto() && tauCount()) unlockAudio(); }, true);
+document.addEventListener("click", () => { if ((MODE === "tgrammar" && tauAuto() && tauCount()) || (MODE === "tvocab" && pauAuto() && pauCount())) unlockAudio(); }, true);
 /* 文法の問題文の読み上げ：端末に入っている英語の読み上げ音声（Web Speech API）を使う。無料で、端末の外へは送らない。
    答える前は空欄を間（ま）にして読み、答えたあとは正解を入れた文を読む */
 const TTS = window.speechSynthesis || null;
@@ -598,10 +684,11 @@ function speakGram(btn) {
   TTS.speak(u);
 }
 const gramSayBtn = () => TTS || hasTau(S.q) || GAUDIO.size ? `<button type="button" class="say sm" id="gramsay" aria-label="問題文を読み上げる" title="問題文を読み上げる（Pキー）">${SPEAKER}</button>` : "";
-const sayBtn = (q, cls = "say") => hasSound(q) ? `<button type="button" class="${cls}" data-say="${q.no}" aria-label="${esc(q.word)} の発音を聞く" title="発音を聞く（Pキー）">${SPEAKER}</button>` : "";
+const sayBtn = (q, cls = "say") => hasSound(q) || hasPau(q) ? `<button type="button" class="${cls}" data-say="${q.id}" aria-label="${esc(q.word)} の発音を聞く" title="発音を聞く（Pキー）">${SPEAKER}</button>` : "";
+const sayCard = (x, btn) => { const q = x.u.qs[x.qi]; if (hasPau(q)) playPau(q, btn); else sayWord(q.no, btn); };
 document.addEventListener("click", e => {
   const b = e.target.closest && e.target.closest("[data-say]");
-  if (b) { e.preventDefault(); sayWord(b.dataset.say, b); }
+  if (b) { e.preventDefault(); sayCard(QBY[b.dataset.say], b); }
 });
 function audioBoxInner() {
   if (AU.state === "checking") return "";
@@ -624,7 +711,7 @@ function audioBoxRefresh() {
   const c = document.getElementById("audioclear");
   if (c) c.onclick = audioClear;
 }
-const audioPanel = () => MODE === "tgrammar" ? (TG.state === "empty" || !DATA.some(u => u.d === "tgrammar") ? "" : `<section class="progress audiobox" id="taubox">${tauBoxInner()}</section>`) : MODE === "vocab" && AIDX.f.length ? `<section class="progress audiobox" id="audiobox">${audioBoxInner()}</section>` : "";
+const audioPanel = () => MODE === "tgrammar" ? (TG.state === "empty" || !DATA.some(u => u.d === "tgrammar") ? "" : `<section class="progress audiobox" id="taubox">${tauBoxInner()}</section>`) : MODE === "vocab" && AIDX.f.length ? `<section class="progress audiobox" id="audiobox">${audioBoxInner()}</section>` : MODE === "tvocab" && pauQs().length ? `<section class="progress audiobox" id="paubox">${pauBoxInner()}</section>` : "";
 const shortMean = m => m.split(/[・／；]/)[0].replace(/^（[^）]*）/, "");
 function siblings(key, q) {
   const p = PARTS[key], nos = p.w, at = nos.indexOf(q.no), out = [];
@@ -1234,7 +1321,7 @@ const INTRO = {
     note: ""},
   tvocab: {eyebrow: "TOEIC L&R によく出る単語", h1: "TOEIC単語",
     lead: "英語のフレーズを見て、色の付いた単語の意味を頭の中で思い浮かべます。「意味を見る」でフレーズの訳と単語の意味を出し、思い出せたかどうかを自分で選びます。思い出せなかった語だけが、次の日からの復習に出ます。1回20語です。",
-    how: [["フレーズを見る", "色の付いた語が、覚える単語。下にその語の読みと品詞の記号が付いている"], ["意味を見る", "フレーズの訳と単語の意味を確かめて「思い出せた」か「思い出せなかった」を選ぶ"], ["品詞の記号", "v 動詞　n 名詞　adj 形容詞　adv 副詞　prep 前置詞　conj 接続詞"], ["苦手の単語", "間違いが多い語だけをまとめて解ける。2回続けて思い出せた語は外れる"]],
+    how: [["フレーズを見る", "色の付いた語が、覚える単語。下にその語の読みと品詞の記号が付いている"], ["意味を見る", "フレーズの訳と単語の意味を確かめて「思い出せた」か「思い出せなかった」を選ぶ"], ["品詞の記号", "v 動詞　n 名詞　adj 形容詞　adv 副詞　prep 前置詞　conj 接続詞"], ["音声", "カードが出ると、本の音声で単語とフレーズが流れる。読みの横のスピーカーでもう一度流れる（Pキーでも鳴る）。音声は「フレーズの音声」で端末ごとに1回入れる"]],
     note: ""}
 };
 function syncBox() {
@@ -1309,7 +1396,7 @@ function home() {
     ${syncBox()}`;
   document.querySelectorAll(".mode").forEach(b => b.onclick = () => { if (b.dataset.m !== MODE) { setMode(b.dataset.m); home(); } });
   bindSync();
-  audioBoxRefresh(); tauBoxRefresh();
+  audioBoxRefresh(); tauBoxRefresh(); pauBoxRefresh();
 }
 
 function startUnit(u) {
@@ -1598,6 +1685,7 @@ function setupCard(q) {
   document.getElementById("prev").onclick = () => moveCard(-1);
   document.getElementById("fwd").onclick = () => moveCard(1);
   if (hasSound(q)) clipUrl(q.no).catch(() => {});
+  autoPau();
   const r = S.res[S.pos];
   if (r) {
     S.phase = "checked";
@@ -1614,7 +1702,7 @@ function showBack() {
 function moveCard(d) {
   const p = S.pos + d;
   if (p < 0 || p >= S.list.length || (d > 0 && !S.res[S.pos])) return;
-  S.pos = p; renderQ(); window.scrollTo(0, 0);
+  stopTau(); S.pos = p; renderQ(); window.scrollTo(0, 0);
 }
 function reveal() {
   if (!S || S.phase !== "answer" || S.q.t !== "card") return;
@@ -1650,7 +1738,7 @@ document.addEventListener("keydown", e => {
     e.preventDefault(); const k = "abcde".indexOf(e.key.toLowerCase()); check(false, k === 4 ? -1 : k); return;
   }
   if (S.q && S.q.t === "card" && !e.metaKey && !e.ctrlKey) {
-    if (/^p$/i.test(e.key) && hasSound(S.q)) { e.preventDefault(); sayWord(S.q.no, document.querySelector(".cardmeta .say")); return; }
+    if (/^p$/i.test(e.key) && (hasSound(S.q) || hasPau(S.q))) { e.preventDefault(); sayCard(S.list[S.pos], document.querySelector(".cardmeta .say")); return; }
     if (S.phase === "answer" && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); reveal(); return; }
     if (S.phase === "shown" && (e.key === "1" || e.key === "2")) { e.preventDefault(); grade(e.key === "1"); return; }
     if (S.phase === "shown" && (e.key === "ArrowLeft" || e.key === "ArrowRight")) { e.preventDefault(); grade(e.key === "ArrowRight"); return; }
@@ -1756,7 +1844,7 @@ function result() {
 }
 
 route();
-audioInit().then(() => { if (!S) { audioBoxRefresh(); tauBoxRefresh(); } });
+audioInit().then(() => { if (!S) { audioBoxRefresh(); tauBoxRefresh(); pauBoxRefresh(); } });
 loadTgram().then(() => { if (!S && MODE === "tgrammar") home(); else if (!S && DATA.find(x => x.id === location.hash.slice(1))) route(); });
 loadTvocab().then(changed => { if (changed && !S) route(); });
 loadSrs().then(() => {
