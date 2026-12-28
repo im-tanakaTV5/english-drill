@@ -238,6 +238,8 @@ details.point p{margin-top:6px;font-size:14px}
 .say.sm{width:32px;height:32px;vertical-align:middle;margin:0 6px}
 .say.sm svg{width:17px;height:17px}
 .filebtn{display:inline-block;cursor:pointer;font-size:14px;padding:6px 12px}
+.autoline{display:flex;align-items:center;gap:8px;font-size:14px;cursor:pointer;min-height:44px}
+.autoline input{width:18px;height:18px;accent-color:var(--ok)}
 .audiobox details summary{cursor:pointer;list-style:none}
 .audiobox details summary::-webkit-details-marker{display:none}
 .audiobox details[open] summary{margin-bottom:6px}
@@ -355,56 +357,66 @@ async function audioInit() {
 const audioReady = () => AIDX.f.length > 0 && AIDX.f.every(f => AU.have.has(f));
 const hasSound = q => audioReady() && !!AIDX.w[String(q.no)];
 
-// zip を自前でほどく（中身は mp3 だけ。圧縮なし・deflate の両方に対応）
+// zip を自前でほどく（中身は mp3 だけ。圧縮なし・deflate の両方に対応）。
+// 200MB近い zip もあるので丸ごとメモリに載せず、目次だけ読んで [名前, 中身を読む関数] を返す
 async function unzipMp3(blob) {
-  const buf = new DataView(await blob.arrayBuffer()), out = [];
-  let eo = buf.byteLength - 22;
-  while (eo >= 0 && buf.getUint32(eo, true) !== 0x06054b50) eo--;
+  const view = async (from, to) => new DataView(await blob.slice(from, to).arrayBuffer());
+  const base = Math.max(0, blob.size - 65557), tail = await view(base, blob.size), out = [];
+  let eo = tail.byteLength - 22;
+  while (eo >= 0 && tail.getUint32(eo, true) !== 0x06054b50) eo--;
   if (eo < 0) throw new Error("zipとして読めませんでした");
-  let p = buf.getUint32(eo + 16, true);
-  const n = buf.getUint16(eo + 10, true);
+  const n = tail.getUint16(eo + 10, true), cdSize = tail.getUint32(eo + 12, true), cdAt = tail.getUint32(eo + 16, true);
+  const cd = await view(cdAt, cdAt + cdSize);
+  let p = 0;
   for (let i = 0; i < n; i++) {
-    if (buf.getUint32(p, true) !== 0x02014b50) break;
-    const method = buf.getUint16(p + 10, true), size = buf.getUint32(p + 20, true);
-    const nl = buf.getUint16(p + 28, true), xl = buf.getUint16(p + 30, true), cl = buf.getUint16(p + 32, true);
-    const lo = buf.getUint32(p + 42, true);
-    const name = new TextDecoder().decode(new Uint8Array(buf.buffer, p + 46, nl)).split("/").pop();
+    if (cd.getUint32(p, true) !== 0x02014b50) break;
+    const method = cd.getUint16(p + 10, true), size = cd.getUint32(p + 20, true);
+    const nl = cd.getUint16(p + 28, true), xl = cd.getUint16(p + 30, true), cl = cd.getUint16(p + 32, true);
+    const lo = cd.getUint32(p + 42, true);
+    const name = new TextDecoder().decode(new Uint8Array(cd.buffer, p + 46, nl)).split("/").pop();
     p += 46 + nl + xl + cl;
     if (!/\.mp3$/i.test(name) || name.startsWith("._")) continue;
-    const start = lo + 30 + buf.getUint16(lo + 26, true) + buf.getUint16(lo + 28, true);
-    const raw = blob.slice(start, start + size);
-    const data = method === 0 ? raw : await new Response(raw.stream().pipeThrough(new DecompressionStream("deflate-raw"))).blob();
-    out.push([name, new Blob([data], {type: "audio/mpeg"})]);
+    out.push([name, async () => {
+      const h = await view(lo, lo + 30), start = lo + 30 + h.getUint16(26, true) + h.getUint16(28, true);
+      const raw = blob.slice(start, start + size);
+      return method === 0 ? raw.arrayBuffer() : new Response(raw.stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer();
+    }]);
   }
   return out;
 }
+async function mp3sOf(files) {
+  const got = [];
+  for (const f of files) {
+    if (/\.zip$/i.test(f.name)) got.push(...await unzipMp3(f));
+    else if (/\.mp3$/i.test(f.name)) got.push([f.name, () => f.arrayBuffer()]);
+  }
+  return got;
+}
+const keepStorage = () => { try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {} };
 async function importAudio(files) {
   AU.state = "loading"; AU.msg = "読み込んでいます…"; audioBoxRefresh();
   try {
-    const got = [];
-    for (const f of files) {
-      if (/\.zip$/i.test(f.name)) got.push(...await unzipMp3(f));
-      else if (/\.mp3$/i.test(f.name)) got.push([f.name, f]);
-    }
+    const got = await mp3sOf(files);
     const use = got.filter(([n]) => AIDX.f.includes(n));
     if (!use.length) throw new Error("見出し語（英語）の音声が見つかりませんでした。旺文社のページの「1. 見出し語（英語）」のzipを選んでください");
     // Blob のままだと保存できないブラウザがあるので、中身を取り出して入れる
-    const bufs = await Promise.all(use.map(([, b]) => b.arrayBuffer()));
+    const bufs = await Promise.all(use.map(([, read]) => read()));
     await adbDo("readwrite", st => { use.forEach(([n], i) => st.put(bufs[i], n)); });
     use.forEach(([n]) => AU.have.add(n));
-    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
+    keepStorage();
     AU.state = audioReady() ? "ready" : "none";
-    AU.msg = audioReady() ? "" : `${AU.have.size} / ${AIDX.f.length} ファイルまで入りました。残りのzipも選んでください。`;
+    AU.msg = audioReady() ? "" : `${AIDX.f.filter(f => AU.have.has(f)).length} / ${AIDX.f.length} ファイルまで入りました。残りのzipも選んでください。`;
   } catch (e) { AU.state = audioReady() ? "ready" : "none"; AU.msg = (e && e.message) || "読み込めませんでした"; }
   audioBoxRefresh();
 }
 async function audioClear() {
-  try { await adbDo("readwrite", st => st.clear()); } catch (e) {}
-  AU.have.clear(); AU.decoded = {}; AU.clips = {}; AU.state = "none"; AU.msg = ""; audioBoxRefresh();
+  try { await adbDo("readwrite", st => { AIDX.f.forEach(f => st.delete(f)); }); } catch (e) {}
+  AIDX.f.forEach(f => AU.have.delete(f)); AU.decoded = {}; AU.clips = {}; AU.state = "none"; AU.msg = ""; audioBoxRefresh();
 }
 
 // その語の範囲だけを WAV にして <audio> で鳴らす（iPhone のマナーモードでも鳴るように Web Audio では鳴らさない）
-function wavOf(buf, s, e) {
+// mute=[開始, 終了] を渡すと、その間だけ無音にする
+function wavOf(buf, s, e, mute) {
   const sr = buf.sampleRate, ch = buf.getChannelData(0), a = Math.floor(s * sr), b = Math.min(ch.length, Math.floor(e * sr));
   const n = Math.max(0, b - a), dv = new DataView(new ArrayBuffer(44 + n * 2));
   const w = (o, str) => { for (let i = 0; i < str.length; i++) dv.setUint8(o + i, str.charCodeAt(i)); };
@@ -413,10 +425,16 @@ function wavOf(buf, s, e) {
   w(36, "data"); dv.setUint32(40, n * 2, true);
   const fade = Math.floor(sr * 0.01);
   for (let i = 0; i < n; i++) {
-    const g = Math.min(1, i / fade, (n - 1 - i) / fade);
+    let g = Math.min(1, i / fade, (n - 1 - i) / fade);
+    if (mute) { const t = (a + i) / sr; g = Math.min(g, Math.max(0, (mute[0] - t) / 0.01, (t - mute[1]) / 0.01)); }
     dv.setInt16(44 + i * 2, Math.max(-1, Math.min(1, ch[a + i] * g)) * 0x7fff, true);
   }
   return new Blob([dv], {type: "audio/wav"});
+}
+async function decodeMp3(ab) {
+  const C = window.AudioContext || window.webkitAudioContext, ctx = new C();
+  try { return await new Promise((res, rej) => ctx.decodeAudioData(ab, res, rej)); }
+  finally { if (ctx.close) ctx.close(); }
 }
 async function clipUrl(no) {
   const k = String(no);
@@ -427,9 +445,7 @@ async function clipUrl(no) {
     const blob = await adbDo("readonly", st => st.get(name));
     if (!blob) throw new Error("音声がこの端末にありません");
     const ab = blob instanceof ArrayBuffer ? blob.slice(0) : await blob.arrayBuffer();
-    const C = window.AudioContext || window.webkitAudioContext, ctx = new C();
-    try { return await new Promise((res, rej) => ctx.decodeAudioData(ab, res, rej)); }
-    finally { if (ctx.close) ctx.close(); }
+    return decodeMp3(ab);
   })();
   const p = AU.decoded[name].then(buf => URL.createObjectURL(wavOf(buf, s, e)));
   p.catch(() => { delete AU.clips[k]; delete AU.decoded[name]; });
@@ -437,15 +453,107 @@ async function clipUrl(no) {
 }
 // iPhone は最初の再生をタップの中で始めないと、あとから鳴らせない。同じ要素を使い回して解錠しておく
 const SILENT = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA=";
-function sayWord(no, btn) {
+function unlockAudio() {
+  if (AU.unlocked) return;
   if (!AU.el) AU.el = new Audio();
+  AU.el.src = SILENT; AU.el.play().catch(() => {}); AU.unlocked = true;
+}
+function sayWord(no, btn) {
+  unlockAudio();
   const el = AU.el;
-  if (!AU.unlocked) { el.src = SILENT; el.play().catch(() => {}); AU.unlocked = true; }
   if (btn) btn.classList.add("on");
   clipUrl(no).then(url => { el.src = url; el.currentTime = 0; return el.play(); })
     .catch(() => {}).finally(() => { if (btn) setTimeout(() => btn.classList.remove("on"), 600); });
 }
 const SPEAKER = `<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/></svg>`;
+/* TOEIC文法：アスク出版の本の音声（1問1ファイル Deru1000_<番号>.mp3）。単語と同じく端末の中にだけ入れる。
+   音声は正解の入った文を読むので、答える前は正解の所（q.au＝[開始秒, 終了秒]）を無音にして流す */
+const TAU_PAGE = "https://www.ask-books.com/978-4-86639-083-3/";
+const TAU = {busy: false, msg: "", clips: {}, seq: 0};
+const tauName = q => `Deru1000_${q.id.slice(1)}.mp3`;
+const tauCount = () => [...AU.have].filter(k => k.startsWith("Deru1000_")).length;
+const hasTau = q => !!q && q.id[0] === "t" && !!q.au && AU.have.has(tauName(q));
+const tauAuto = () => LS.get("tauAuto", true);
+function tauClip(q, full) {
+  const k = q.id + (full ? "" : "-gap");
+  if (TAU.clips[k]) return TAU.clips[k];
+  const p = (async () => {
+    const ab = await adbDo("readonly", st => st.get(tauName(q)));
+    if (!ab) throw new Error("音声がこの端末にありません");
+    if (full) return URL.createObjectURL(new Blob([ab], {type: "audio/mpeg"}));
+    const buf = await decodeMp3(ab.slice(0));
+    return URL.createObjectURL(wavOf(buf, 0, buf.duration, q.au));
+  })();
+  p.catch(() => { delete TAU.clips[k]; });
+  return TAU.clips[k] = p;
+}
+function tauForget(keep) {
+  Object.keys(TAU.clips).forEach(k => { if (!keep.includes(k)) { TAU.clips[k].then(u => URL.revokeObjectURL(u)).catch(() => {}); delete TAU.clips[k]; } });
+}
+function playTau(q, full, btn) {
+  if (!AU.el) AU.el = new Audio();
+  const el = AU.el, my = ++TAU.seq, off = () => { if (btn) btn.classList.remove("on"); };
+  unlockAudio();
+  if (btn) btn.classList.add("on");
+  tauClip(q, full).then(url => {
+    if (my !== TAU.seq) return;
+    el.src = url; el.onended = off;
+    return el.play();
+  }).catch(off);
+}
+function stopTau() { TAU.seq++; if (AU.el) { AU.el.pause(); AU.el.onended = null; } const b = document.getElementById("gramsay"); if (b) b.classList.remove("on"); }
+// 問題が出たら流す。次の問題の音声も先に作っておく
+function autoTau() {
+  const q = S.q, nx = S.list[S.pos + 1], nq = nx && nx.u.qs[nx.qi];
+  if (hasTau(q) && tauAuto()) playTau(q, false, document.getElementById("gramsay"));
+  tauForget([q.id, q.id + "-gap", nq ? nq.id + "-gap" : ""]);
+  if (hasTau(nq) && tauAuto()) tauClip(nq, false).catch(() => {});
+}
+async function importTau(files) {
+  TAU.busy = true; TAU.msg = "読み込んでいます…"; tauBoxRefresh();
+  try {
+    const use = (await mp3sOf(files)).filter(([n]) => /^Deru1000_\d{4}\.mp3$/.test(n));
+    if (!use.length) throw new Error("この本の音声が見つかりませんでした。アスク出版のページの「音声ダウンロード」のzip（audios.zip）を選んでください");
+    for (let i = 0; i < use.length; i += 25) {
+      const part = use.slice(i, i + 25), bufs = await Promise.all(part.map(([, read]) => read()));
+      await adbDo("readwrite", st => { part.forEach(([n], j) => st.put(bufs[j], n)); });
+      part.forEach(([n]) => AU.have.add(n));
+      TAU.msg = `読み込んでいます… ${Math.min(i + 25, use.length)} / ${use.length}`; tauBoxRefresh();
+    }
+    keepStorage(); TAU.msg = "";
+  } catch (e) { TAU.msg = (e && e.message) || "読み込めませんでした"; }
+  TAU.busy = false; tauBoxRefresh();
+}
+async function tauClear() {
+  const ks = [...AU.have].filter(k => k.startsWith("Deru1000_"));
+  try { await adbDo("readwrite", st => { ks.forEach(k => st.delete(k)); }); } catch (e) {}
+  ks.forEach(k => AU.have.delete(k)); tauForget([]); TAU.msg = ""; tauBoxRefresh();
+}
+function tauBoxInner() {
+  if (AU.state === "checking") return "";
+  const n = tauCount(), msg = TAU.msg ? `<p class="saved${TAU.busy ? "" : " ng"}">${esc(TAU.msg)}</p>` : "";
+  if (TAU.busy) return `<b>問題文の音声</b>${msg}`;
+  const pick = label => `<label class="btn${n ? " ghost" : " primary"} filebtn">${label}<input type="file" id="taufile" accept=".zip,.mp3,application/zip,audio/mpeg" multiple hidden></label>`;
+  if (n) return `<b>問題文の音声</b>
+    <label class="autoline"><input type="checkbox" id="tauauto"${tauAuto() ? " checked" : ""}>問題が出たら自動で流す</label>
+    <details><summary class="saved">この端末に入っています（${n}問分）</summary>
+      <p class="saved">音声はこのブラウザの中にだけあり、どこにも送っていません。ブラウザのデータを消したときは、もう一度zipを選んでください。</p>
+      <div class="posline">${pick("zipを選び直す")}<button class="btn ghost" id="tauclear">この端末から消す</button></div></details>${msg}`;
+  return `<b>問題文の音声を入れる</b>
+    <p class="saved">アスク出版の<a href="${TAU_PAGE}" target="_blank" rel="noopener">本のページ</a>で「音声ダウンロード」の zip（audios.zip・約192MB）を保存して、ここで選びます。各端末で1回だけです。音声はこの端末のブラウザの中にだけ入り、どこにも送りません。</p>
+    <div class="posline" style="border:0;padding:0">${pick("zipを選ぶ")}</div>${msg}`;
+}
+function tauBoxRefresh() {
+  const box = document.getElementById("taubox");
+  if (!box) return;
+  box.innerHTML = tauBoxInner();
+  const f = document.getElementById("taufile"), c = document.getElementById("tauclear"), a = document.getElementById("tauauto");
+  if (f) f.onchange = () => { if (f.files.length) importTau([...f.files]); };
+  if (c) c.onclick = tauClear;
+  if (a) a.onchange = () => LS.set("tauAuto", a.checked);
+}
+// 出題と同時に鳴らすには、その前のタップで音を解錠しておく必要がある（iPhone）
+document.addEventListener("click", () => { if (MODE === "tgrammar" && tauAuto() && tauCount()) unlockAudio(); }, true);
 /* 文法の問題文の読み上げ：端末に入っている英語の読み上げ音声（Web Speech API）を使う。無料で、端末の外へは送らない。
    答える前は空欄を間（ま）にして読み、答えたあとは正解を入れた文を読む */
 const TTS = window.speechSynthesis || null;
@@ -461,10 +569,11 @@ function gramSpeech(q, filled) { return q.en.replace(/-{3,}/g, filled ? q.ch[q.a
 /* 答えたあとの文は、Gemini TTS で前もって作った音声（gaudio/<問題ID>.m4a）があればそれを流す（作り方は audio/gram_tts.py） */
 const GAUDIO = new Set(["u01-01","u01-02","u01-03","u01-04","u01-05","u01-06","u01-07","u01-08","u01-09","u01-10","u01-11","u01-12","u01-13","u01-14","u01-15","u01-16","u01b-01","u01b-02","u01b-03","u01b-04","u01b-05","u01b-06","u01b-07","u01b-08","u01b-09","u01b-10","u01b-11","u01b-12","u01b-13","u01b-14","u01b-15","u01b-16","u01c-01","u01c-02","u01c-03","u01c-04","u01c-05","u01c-06","u01c-07","u01c-08","u01c-09","u01c-10","u01c-11","u01c-12","u01c-13","u01c-14","u01c-15","u01c-16","u02-01","u02-02","u02-03","u02-04","u02-05","u02-06","u02-07","u02-08","u02-09","u02-10","u02-11","u02-12","u02-13","u02-14","u02-15","u02-16","u02b-01","u02b-02","u02b-03","u02b-04","u02b-05","u02b-06","u02b-07","u02b-08","u02b-09","u02b-10","u02b-11","u02b-12","u02b-13","u02b-14","u02b-15","u02b-16","u02c-01","u02c-02","u02c-03","u02c-04","u02c-05","u02c-06","u02c-07","u02c-08","u02c-09","u02c-10","u02c-11","u02c-12","u02c-13","u02c-14","u02c-15","u02c-16","u03-01","u03-02","u03-03","u03-04","u03-05","u03-06","u03-07","u03-08","u03-09","u03-10","u03-11","u03-12","u03-13","u03-14","u03-15","u03-16","u03b-01","u03b-02","u03b-03","u03b-04","u03b-05","u03b-06","u03b-07","u03b-08","u03b-09","u03b-10","u03b-11","u03b-12","u03b-13","u03b-14","u03b-15","u03b-16","u03c-01","u03c-02","u03c-03","u03c-04","u03c-05","u03c-06","u03c-07","u03c-08","u03c-09","u03c-10","u03c-11","u03c-12","u03c-13","u03c-14","u03c-15","u03c-16","u04-01","u04-02","u04-03","u04-04","u04-05","u04-06","u04-07","u04-08","u04-09","u04-10","u04-11","u04-12","u04-13","u04-14","u04-15","u04-16","u04b-01","u04b-02","u04b-03","u04b-04","u04b-05","u04b-06","u04b-07","u04b-08","u04b-09","u04b-10","u04b-11","u04b-12","u04b-13","u04b-14","u04b-15","u04b-16","u04c-01","u04c-02","u04c-03","u04c-04","u04c-05","u04c-06","u04c-07","u04c-08","u04c-09","u04c-10","u04c-11","u04c-12","u04c-13","u04c-14","u04c-15","u04c-16","u05-01","u05-02","u05-03","u05-04","u05-05","u05-06","u05-07","u05-08","u05-09","u05-10","u05-11","u05-12","u05-13","u05-14","u05-15","u05-16","u05b-01","u05b-02","u05b-03","u05b-04","u05b-05","u05b-06","u05b-07","u05b-08","u05b-09","u05b-10","u05b-11","u05b-12","u05b-13","u05b-14","u05b-15","u05b-16","u05c-01","u05c-02","u05c-03","u05c-04","u05c-05","u05c-06","u05c-07","u05c-08","u05c-09","u05c-10","u05c-11","u05c-12","u05c-13","u05c-14","u05c-15","u05c-16","u06-01","u06-02","u06-03","u06-04","u06-05","u06-06","u06-07","u06-08","u06-09","u06-10","u06-11","u06-12","u06-13","u06-14","u06-15","u06-16","u06b-01","u06b-02","u06b-03","u06b-04","u06b-05","u06b-06","u06b-07","u06b-08","u06b-09","u06b-10","u06b-11","u06b-12","u06b-13","u06b-14","u06b-15","u06b-16","u06c-01","u06c-02","u06c-03","u06c-04","u06c-05","u06c-06","u06c-07","u06c-08","u06c-09","u06c-10","u06c-11","u06c-12","u06c-13","u06c-14","u06c-15","u06c-16","u07-01","u07-02","u07-03","u07-04","u07-05","u07-06","u07-07","u07-08","u07-09","u07-10","u07-11","u07-12","u07-13","u07-14","u07-15","u07-16","u07b-01","u07b-02","u07b-03","u07b-04","u07b-05","u07b-06","u07b-07","u07b-08","u07b-09","u07b-10","u07b-11","u07b-12","u07b-13","u07b-14","u07b-15","u07b-16","u07c-01","u07c-02","u07c-03","u07c-04","u07c-05","u07c-06","u07c-07","u07c-08","u07c-09","u07c-10","u07c-11","u07c-12","u07c-13","u07c-14","u07c-15","u07c-16","u08-01","u08-02","u08-03","u08-04","u08-05","u08-06","u08-07","u08-08","u08-09","u08-10","u08-11","u08-12","u08-13","u08-14","u08-15","u08-16","u08b-01","u08b-02","u08b-03","u08b-04","u08b-05","u08b-06","u08b-07","u08b-08","u08b-09","u08b-10","u08b-11","u08b-12","u08b-13","u08b-14","u08b-15","u08b-16","u08c-01","u08c-02","u08c-03","u08c-04","u08c-05","u08c-06","u08c-07","u08c-08","u08c-09","u08c-10","u08c-11","u08c-12","u08c-13","u08c-14","u08c-15","u08c-16","u09-01","u09-02","u09-03","u09-04","u09-05","u09-06","u09-07","u09-08","u09-09","u09-10","u09-11","u09-12","u09-13","u09-14","u09-15","u09-16","u09b-01","u09b-02","u09b-03","u09b-04","u09b-05","u09b-06","u09b-07","u09b-08","u09b-09","u09b-10","u09b-11","u09b-12","u09b-13","u09b-14","u09b-15","u09b-16","u09c-01","u09c-02","u09c-03","u09c-04","u09c-05","u09c-06","u09c-07","u09c-08","u09c-09","u09c-10","u09c-11","u09c-12","u09c-13","u09c-14","u09c-15","u09c-16","u10-01","u10-02","u10-03","u10-04","u10-05","u10-06","u10-07","u10-08","u10-09","u10-10","u10-11","u10-12","u10-13","u10-14","u10-15","u10-16","u10b-01","u10b-02","u10b-03","u10b-04","u10b-05","u10b-06","u10b-07","u10b-08","u10b-09","u10b-10","u10b-11","u10b-12","u10b-13","u10b-14","u10b-15","u10b-16","u10c-01","u10c-02","u10c-03","u10c-04","u10c-05","u10c-06","u10c-07","u10c-08","u10c-09","u10c-10","u10c-11","u10c-12","u10c-13","u10c-14","u10c-15","u10c-16","u11-01","u11-02","u11-03","u11-04","u11-05","u11-06","u11-07","u11-08","u11-09","u11-10","u11-11","u11-12","u11-13","u11-14","u11-15","u11-16","u11b-01","u11b-02","u11b-03","u11b-04","u11b-05","u11b-06","u11b-07","u11b-08","u11b-09","u11b-10","u11b-11","u11b-12","u11b-13","u11b-14","u11b-15","u11b-16","u11c-01","u11c-02","u11c-03","u11c-04","u11c-05","u11c-06","u11c-07","u11c-08","u11c-09","u11c-10","u11c-11","u11c-12","u11c-13","u11c-14","u11c-15","u11c-16","u12-01","u12-02","u12-03","u12-04","u12-05","u12-06","u12-07","u12-08","u12-09","u12-10","u12-11","u12-12","u12-13","u12-14","u12-15","u12-16","u12b-01","u12b-02","u12b-03","u12b-04","u12b-05","u12b-06","u12b-07","u12b-08","u12b-09","u12b-10","u12b-11","u12b-12","u12b-13","u12b-14","u12b-15","u12b-16","u12c-01","u12c-02","u12c-03","u12c-04","u12c-05","u12c-06","u12c-07","u12c-08","u12c-09","u12c-10","u12c-11","u12c-12","u12c-13","u12c-14","u12c-15","u12c-16","u13-01","u13-02","u13-03","u13-04","u13-05","u13-06","u13-07","u13-08","u13-09","u13-10","u13-11","u13-12","u13-13","u13-14","u13-15","u13-16","u13b-01","u13b-02","u13b-03","u13b-04","u13b-05","u13b-06","u13b-07","u13b-08","u13b-09","u13b-10","u13b-11","u13b-12","u13b-13","u13b-14","u13b-15","u13b-16","u13c-01","u13c-02","u13c-03","u13c-04","u13c-05","u13c-06","u13c-07","u13c-08","u13c-09","u13c-10","u13c-11","u13c-12","u13c-13","u13c-14","u13c-15","u13c-16","u14-01","u14-02","u14-03","u14-04","u14-05","u14-06","u14-07","u14-08","u14-09","u14-10","u14-11","u14-12","u14-13","u14-14","u14-15","u14-16","u14b-01","u14b-02","u14b-03","u14b-04","u14b-05","u14b-06","u14b-07","u14b-08","u14b-09","u14b-10","u14b-11","u14b-12","u14b-13","u14b-14","u14b-15","u14b-16","u14c-01","u14c-02","u14c-03","u14c-04","u14c-05","u14c-06","u14c-07","u14c-08","u14c-09","u14c-10","u14c-11","u14c-12","u14c-13","u14c-14","u14c-15","u14c-16","u15-01","u15-02","u15-03","u15-04","u15-05","u15-06","u15-07","u15-08","u15-09","u15-10","u15-11","u15-12","u15-13","u15-14","u15-15","u15-16","u15b-01","u15b-02","u15b-03","u15b-04","u15b-05","u15b-06","u15b-07","u15b-08","u15b-09","u15b-10","u15b-11","u15b-12","u15b-13","u15b-14","u15b-15","u15b-16","u15c-01","u15c-02","u15c-03","u15c-04","u15c-05","u15c-06","u15c-07","u15c-08","u15c-09","u15c-10","u15c-11","u15c-12","u15c-13","u15c-14","u15c-15","u15c-16"]);
 let gramAudio = null;
-function stopGram() { if (TTS) TTS.cancel(); if (gramAudio) { gramAudio.pause(); gramAudio = null; } }
+function stopGram() { stopTau(); if (TTS) TTS.cancel(); if (gramAudio) { gramAudio.pause(); gramAudio = null; } }
 function speakGram(btn) {
   if (!S || !S.q || S.q.t !== "choice") return;
   stopGram();
+  if (hasTau(S.q)) { playTau(S.q, S.phase !== "answer", btn); return; }
   if (S.phase !== "answer" && GAUDIO.has(S.q.id)) {
     gramAudio = new Audio("gaudio/" + S.q.id + ".m4a");
     if (btn) { btn.classList.add("on"); gramAudio.onended = gramAudio.onerror = () => btn.classList.remove("on"); }
@@ -478,7 +587,7 @@ function speakGram(btn) {
   if (btn) { btn.classList.add("on"); u.onend = u.onerror = () => btn.classList.remove("on"); }
   TTS.speak(u);
 }
-const gramSayBtn = () => TTS || GAUDIO.size ? `<button type="button" class="say sm" id="gramsay" aria-label="問題文を読み上げる" title="問題文を読み上げる（Pキー）">${SPEAKER}</button>` : "";
+const gramSayBtn = () => TTS || hasTau(S.q) || GAUDIO.size ? `<button type="button" class="say sm" id="gramsay" aria-label="問題文を読み上げる" title="問題文を読み上げる（Pキー）">${SPEAKER}</button>` : "";
 const sayBtn = (q, cls = "say") => hasSound(q) ? `<button type="button" class="${cls}" data-say="${q.no}" aria-label="${esc(q.word)} の発音を聞く" title="発音を聞く（Pキー）">${SPEAKER}</button>` : "";
 document.addEventListener("click", e => {
   const b = e.target.closest && e.target.closest("[data-say]");
@@ -505,7 +614,7 @@ function audioBoxRefresh() {
   const c = document.getElementById("audioclear");
   if (c) c.onclick = audioClear;
 }
-const audioPanel = () => MODE === "vocab" && AIDX.f.length ? `<section class="progress audiobox" id="audiobox">${audioBoxInner()}</section>` : "";
+const audioPanel = () => MODE === "tgrammar" ? (TG.state === "empty" || !DATA.some(u => u.d === "tgrammar") ? "" : `<section class="progress audiobox" id="taubox">${tauBoxInner()}</section>`) : MODE === "vocab" && AIDX.f.length ? `<section class="progress audiobox" id="audiobox">${audioBoxInner()}</section>` : "";
 const shortMean = m => m.split(/[・／；]/)[0].replace(/^（[^）]*）/, "");
 function siblings(key, q) {
   const p = PARTS[key], nos = p.w, at = nos.indexOf(q.no), out = [];
@@ -1087,7 +1196,7 @@ const INTRO = {
     note: "14「品詞」は、TOEIC Part 5 でいちばん多く出る型です。15「動詞の形 総まとめ」には、1〜13で出た形がまざっています。"},
   tgrammar: {eyebrow: "TOEIC L&R Part 5 本番レベル", h1: "TOEIC文法",
     lead: "TOEIC本番の Part 5 と同じレベルの文法問題です。品詞・動詞・前置詞か接続詞か・代名詞・前置詞・関係詞の6つに分けてあります。空欄に入る語句を4つから1つ選び、1問30秒が目安です。日本語訳と理由は答えたあとに出ます。",
-    how: [["4択で選ぶ", "空欄に合う語句を選ぶ。A〜Dのキーでも選べる"], ["分からないとき", "「分からない」を押すと答えと理由が出る。間違いと同じ扱いで、翌日の復習に回る（Eキーでも押せる）"], ["答えのあと", "正解の理由と日本語訳が出る。間違えた問題は翌日の復習に回る"], ["区切り", "1つの種類を20問ずつに分けてある。上から順に解く"]],
+    how: [["4択で選ぶ", "空欄に合う語句を選ぶ。A〜Dのキーでも選べる"], ["分からないとき", "「分からない」を押すと答えと理由が出る。間違いと同じ扱いで、翌日の復習に回る（Eキーでも押せる）"], ["答えのあと", "正解の理由と日本語訳が出る。間違えた問題は翌日の復習に回る"], ["音声", "問題が出ると、本の音声が流れる。答える前は空欄の所だけ無音で、答えたあとにスピーカーを押すと正解の入った文が流れる（Pキーでも鳴る）。音声は上の「問題文の音声」で端末ごとに1回入れる"], ["区切り", "1つの種類を20問ずつに分けてある。上から順に解く"]],
     note: ""}
 };
 function syncBox() {
@@ -1133,7 +1242,7 @@ function bindSync() {
   if (dl) dl.onclick = () => { LS.del("token"); SYNC.state = "off"; home(); };
 }
 function home() {
-  S = null; clearInterval(tick);
+  stopGram(); S = null; clearInterval(tick);
   const I = INTRO[MODE], units = DATA.filter(u => u.d === MODE);
   app.innerHTML = `
     <div class="modes" role="tablist" aria-label="勉強するもの">
@@ -1161,7 +1270,7 @@ function home() {
     ${syncBox()}`;
   document.querySelectorAll(".mode").forEach(b => b.onclick = () => { if (b.dataset.m !== MODE) { setMode(b.dataset.m); home(); } });
   bindSync();
-  audioBoxRefresh();
+  audioBoxRefresh(); tauBoxRefresh();
 }
 
 function startUnit(u) {
@@ -1276,7 +1385,8 @@ function renderQ() {
     document.getElementById("opts").onclick = e => { const b = e.target.closest(".opt"); if (b) check(false, +b.dataset.k); };
     document.getElementById("skip").onclick = () => check(false, -1);
     const gs = document.getElementById("gramsay");
-    if (gs) gs.onclick = () => speakGram(gs);
+    if (gs) gs.onclick = () => { gs.blur(); speakGram(gs); };
+    autoTau();
     const ae = document.getElementById("annen");
     if (ae) ae.onclick = e => annTap(e.target);
     const clock = document.getElementById("clock");
@@ -1606,7 +1716,7 @@ function result() {
 }
 
 route();
-audioInit().then(() => { if (!S) audioBoxRefresh(); });
+audioInit().then(() => { if (!S) { audioBoxRefresh(); tauBoxRefresh(); } });
 loadTgram().then(() => { if (!S && MODE === "tgrammar") home(); else if (!S && DATA.find(x => x.id === location.hash.slice(1))) route(); });
 loadSrs().then(() => {
   if ((location.hash === "#review" && (!S || S.mode !== "review")) || (location.hash === "#weak" && !S)) route();
