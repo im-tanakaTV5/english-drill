@@ -175,6 +175,8 @@ details.point p{margin-top:6px;font-size:14px}
 .cardback .mean{font-size:22px;font-weight:700}
 .cardword.phrase{font-size:30px;line-height:1.35;font-weight:500;text-wrap:balance;overflow-wrap:normal}
 .cardword.phrase .hl{font-weight:700}
+.cardword.phrase .tw{cursor:pointer;text-decoration:underline dotted var(--line);text-underline-offset:7px;text-decoration-thickness:1px}
+.cardword.phrase .tw.on{color:var(--mark);text-decoration:underline solid var(--mark)}
 .cardback .phword{display:flex;gap:4px 12px;flex-wrap:wrap;align-items:baseline;font-size:17px}
 .cardback .en{font-size:19px}
 .hl{color:var(--mark);font-weight:600}
@@ -255,6 +257,7 @@ details.point p{margin-top:6px;font-size:14px}
 .en.ann .tw.on{color:var(--mark);text-decoration:underline solid var(--mark)}
 .en.ann .tw.hl{color:var(--mark);font-weight:700}
 .cardback .winfo{margin:2px 0 4px}
+.cardword + .winfo{margin-bottom:14px}
 .cardback .bridge{font-size:13px;color:var(--muted);margin:-2px 0 2px}
 .cardback .bridge b{color:var(--ink);font-family:var(--f-text)}
 .cardback .bridge b.hl{color:var(--mark)}
@@ -1492,7 +1495,8 @@ function renderQ() {
   let body = "";
   if (q.t === "card") {
     const phr = u.d === "tvocab";
-    body = `<div class="cardword${phr ? " phrase" : ""}">${phr ? hl(q.en) : esc(q.word)}</div>
+    body = `<div class="cardword${phr ? " phrase" : ""}">${phr ? (q.vg ? vannHtml(q) : hl(q.en)) : esc(q.word)}</div>
+      ${phr && q.vg ? `<div class="winfo" id="vinfo" hidden></div>` : ""}
       <div class="cardmeta"><span class="kana">${esc(q.kana)}</span>${(q.pos || []).map((p, i) => `<span class="pos pos-${p}${i ? " sub" : ""}" title="${POSNAME[p]}">${p}</span>`).join("")}${sayBtn(q)}</div>
       <p class="taphint" id="taphint">タップして意味を見る</p>
       <div class="cardback" id="cback" hidden>
@@ -1500,7 +1504,7 @@ function renderQ() {
         <p class="en${q.vg ? " ann" : ""}">${q.vg ? vannHtml(q) : hl(q.en)}</p>
         ${q.vg ? `<div class="winfo" id="vinfo" hidden></div>` : ""}
         <p class="gloss">${hlJa(q)}</p>`}
-        ${bridgeHtml(q)}
+        ${phr ? "" : bridgeHtml(q)}
         ${q.ex ? `<p class="hint">${esc(q.ex)}</p>` : ""}
         ${etyHtml(q)}
       </div>`;
@@ -1612,7 +1616,7 @@ function annHtml(q) {
   return q.ann.c.map(([t, r], ci) => `<span class="ck" data-ci="${ci}">${t.split(" ").map(w =>
     w.includes(BLANK) ? esc(w).replace(BLANK, GAP) : `<span class="tw" data-k="${esc(wkey(w))}">${esc(w)}</span>`).join(" ")}</span>`).join(" ");
 }
-/* 単語カードの例文：語をタップすると、その文での意味と品詞を出す（見出し語の印はそのまま） */
+/* 単語カードの例文と、TOEIC単語のフレーズ：語をタップすると、その文での意味と品詞を出す（見出し語の印はそのまま） */
 function vannHtml(q) {
   let inHl = false;
   return q.en.split(" ").map(w => {
@@ -1733,7 +1737,8 @@ function setupCard(q) {
   card.classList.add("tapcard");
   card.onclick = e => {
     const tw = e.target.closest(".tw");
-    if (tw && S.q.vg && S.phase !== "answer") return vTap(tw);
+    // TOEIC単語はフレーズが表にあるので、答える前も押せる。覚える語だけは答えそのものなので、押したら裏を出す
+    if (tw && S.q.vg && (S.phase !== "answer" || !tw.classList.contains("hl"))) return vTap(tw);
     if (!e.target.closest("button, a, summary, input")) reveal();
   };
   document.getElementById("prev").onclick = () => moveCard(-1);
