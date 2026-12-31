@@ -40,7 +40,6 @@ button{font:inherit;cursor:pointer}
 .tag{border:1px solid var(--line);border-radius:999px;padding:0 8px;font-size:12px;color:var(--muted);white-space:nowrap}
 .bookno{font-weight:700;color:var(--ink);white-space:nowrap}
 .m .bookno{margin-right:8px;font-size:13px}
-.contline{display:flex;gap:6px 12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
 .unitrow{flex:0 0 100%;display:flex}
 .unittag{position:relative;white-space:normal;text-align:left;background:transparent;font-family:inherit;line-height:inherit;cursor:pointer}
 .unittag::after{content:"";position:absolute;inset:-10px -4px}
@@ -1446,12 +1445,10 @@ function home() {
   audioBoxRefresh(); tauBoxRefresh(); pauBoxRefresh();
 }
 
-// 途中でやめた単元は、まだ解いていない問題だけを出す。全問解き終えた単元と「最初から解く」は全問
-function startUnit(u, fromTop) {
+// 単元は、途中でやめたあとも必ず1問目から全問を出す（本人の指定）
+function startUnit(u) {
   setMode(u.d);
-  const all = u.qs.map((q, i) => ({u, qi: i})), rest = all.filter(x => !SRS.map[u.qs[x.qi].id]);
-  const list = !fromTop && SRS.state !== "loading" && rest.length ? rest : all;
-  S = {mode: "learn", drill: u.d, title: u.title + (u.sl ? `（${u.sl}）` : ""), lv: u.lv, unit: u, list, solved: all.length - list.length, top: !!fromTop, pos: 0, res: [], started: Date.now()};
+  S = {mode: "learn", drill: u.d, title: u.title + (u.sl ? `（${u.sl}）` : ""), lv: u.lv, unit: u, list: u.qs.map((q, i) => ({u, qi: i})), pos: 0, res: [], started: Date.now()};
   renderQ();
 }
 function startReview() {
@@ -1532,23 +1529,22 @@ function renderQ() {
       <div class="opts" id="opts">${S.perm.map((o, k) => `<button class="opt" data-k="${k}"><span class="l">(${"ABCD"[k]})</span><span class="t">${esc(q.ch[o])}</span></button>`).join("")}</div>
       <button class="skip" id="skip" type="button">分からない</button>`;
   }
-  const before = S.solved || 0, total = S.list.length + before;
+  const total = S.list.length;
   const gramRev = S.mode === "review" && isGram(u.d);
   const sub = !gramRev && (S.mode === "review" || S.mode === "weak") ? `<span class="tag">${esc(u.title)}</span>` : "";
   app.innerHTML = `
     <div class="top">
       <a href="#" id="back">← 一覧</a>
       <span class="spacer"></span>
-      <span class="num" style="color:var(--muted);font-size:13px">${before + S.pos + 1} / ${total}${S.mode === "retry" ? "（間違えた問題）" : ""}</span>
+      <span class="num" style="color:var(--muted);font-size:13px">${S.pos + 1} / ${total}${S.mode === "retry" ? "（間違えた問題）" : ""}</span>
     </div>
     <div style="display:grid;gap:8px">
       <h1>${esc(S.title)}</h1>
-      <div class="track"><i style="width:${(before + S.res.length) / total * 100}%"></i></div>
-      ${before && !S.res.length ? `<div class="contline"><span class="saved">前回の続きから始めます（${before}${isCard(u.d) ? "語" : "問"}は解答済み）</span><button class="btn ghost" id="fromtop" type="button">最初から解く</button></div>` : ""}
+      <div class="track"><i style="width:${S.res.length / total * 100}%"></i></div>
     </div>
     <details class="point"><summary>${isCard(u.d) ? "このグループのポイントを見る" : S.mode === "review" ? "この問題の単元のポイントを見る" : "この単元のポイントを見る"}</summary><p>${esc(u.point)}</p></details>
     <section class="card" id="card">
-      <div class="qhead"><span class="kind">${kindName(q.t, u.d)}</span>${bookNo(q)}${sub}${q.t === "choice" ? `<span class="spacer"></span>${gramSayBtn()}<span class="clock" id="clock">0秒 / 目安${limitOf(q.id)}秒</span>` : ""}${gramRev ? unitTag(u) : ""}</div>
+      <div class="qhead"><span class="kind">${kindName(q.t, u.d)}</span>${S.mode === "learn" ? "" : bookNo(q)}${sub}${q.t === "choice" ? `<span class="spacer"></span>${gramSayBtn()}<span class="clock" id="clock">0秒 / 目安${limitOf(q.id)}秒</span>` : ""}${gramRev ? unitTag(u) : ""}</div>
       ${body}
       <div id="fb"></div>
       <div class="actions" id="acts">
@@ -1560,8 +1556,6 @@ function renderQ() {
     </section>
     ${q.t === "card" ? `<div class="cardnav"><button class="btn" id="prev"${S.pos ? "" : " disabled"}>← 前へ</button><button class="btn" id="fwd" disabled>次へ →</button></div>` : ""}`;
   document.getElementById("back").onclick = e => { e.preventDefault(); location.hash = ""; home(); };
-  const ft = document.getElementById("fromtop");
-  if (ft) ft.onclick = () => { startUnit(S.unit, true); window.scrollTo(0, 0); };
   const ut = document.getElementById("unittag");
   if (ut) ut.onclick = () => { LS.set("showUnit", !LS.get("showUnit", false)); ut.innerHTML = unitTagIn(u); };
   if (q.t === "card") { setupCard(q); return; }
@@ -1829,7 +1823,7 @@ function makeRec(done) {
   const now = new Date();
   return {
     v: 3, drill: DRILL[S.drill], unit: S.unit ? S.unit.id : S.lv === "苦手" ? "weak" : "review", unitNo: S.unit ? unitNo(S.unit) : "--", title: S.title,
-    scope: mode === "learn" ? (S.solved ? "cont" : "all") : mode, at: now.toISOString(), local: `${localDate(now)} ${pad(now.getHours())}:${pad(now.getMinutes())}`,
+    scope: mode === "learn" ? "all" : mode, at: now.toISOString(), local: `${localDate(now)} ${pad(now.getHours())}:${pad(now.getMinutes())}`,
     ...(done ? {} : {partial: true, planned: list.length}),
     correct: pos.filter(p => r(p).ok).length, total: pos.length, totalSecs: Math.round((Date.now() - S.started) / 1000),
     byKind, choiceAvgSecs: ch.length ? Math.round(ch.reduce((s, p) => s + r(p).secs, 0) / ch.length) : null,
@@ -1911,7 +1905,7 @@ function result() {
     </section>`;
   const prevS = S;
   document.getElementById("back").onclick = e => { e.preventDefault(); location.hash = ""; home(); };
-  const ag = document.getElementById("again"); if (ag) ag.onclick = () => { startUnit(prevS.unit, true); window.scrollTo(0, 0); };
+  const ag = document.getElementById("again"); if (ag) ag.onclick = () => { startUnit(prevS.unit); window.scrollTo(0, 0); };
   const mo = document.getElementById("more"); if (mo) mo.onclick = e => { e.preventDefault(); if (location.hash === "#review") startReview(); else location.hash = "review"; window.scrollTo(0, 0); };
   const mw = document.getElementById("moreweak"); if (mw) mw.onclick = e => { e.preventDefault(); if (location.hash === "#weak") startWeak(); else location.hash = "weak"; window.scrollTo(0, 0); };
   const rt = document.getElementById("retry"); if (rt) rt.onclick = () => { startRetry(prevS, wrong.map(p => list[p])); window.scrollTo(0, 0); };
@@ -1931,11 +1925,6 @@ loadTvocab().then(changed => { if (changed && !S) route(); });
 loadSrs().then(() => {
   if ((location.hash === "#review" && (!S || S.mode !== "review")) || (location.hash === "#weak" && !S)) route();
   else if (!S) home();
-  // 記録を読み終える前に単元を開いていて、まだ1問も答えていなければ、最新の記録に合わせて続きから開き直す
-  else if (S.mode === "learn" && !S.top && !S.res.length && S.phase === "answer") {
-    const n = S.unit.qs.filter(q => !SRS.map[q.id]).length;
-    if (n && n !== S.list.length) startUnit(S.unit);
-  }
 });
 </script>
 </body>
