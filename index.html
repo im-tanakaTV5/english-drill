@@ -99,11 +99,12 @@ details.point p{margin-top:6px;font-size:14px}
 .ops{display:flex;gap:8px;flex-wrap:wrap}
 .opts{display:grid;gap:6px}
 .opt{display:flex;gap:12px;align-items:center;text-align:left;border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:6px;padding:8px 12px;font-family:var(--f-text);font-size:18px}
-.opt:hover{border-color:var(--mark)}
+button.opt:hover{border-color:var(--mark)}
 .opt .l{font-family:var(--f-num);font-size:13px;color:var(--muted);flex:none}
 .opt.right{border-color:var(--ok);background:var(--ok-soft)}
 .opt.wrong{border-color:var(--ng);background:var(--ng-soft);text-decoration:line-through}
-.opt:disabled{cursor:default}
+.opt.done{cursor:auto;-webkit-user-select:text;user-select:text}
+.opt.done .l{-webkit-user-select:none;user-select:none}
 .actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .actions .spacer{flex:1}
 .kbd{font-size:12px;color:var(--muted)}
@@ -1528,7 +1529,7 @@ function renderQ() {
   } else {
     body = `${q.ann ? `<p class="en ann" id="annen">${annHtml(q)}</p><div class="winfo" id="winfo" hidden></div>`
       : `<p class="en">${enHtml(q.en, `<span class="gap" aria-label="空欄"></span>`)}</p>`}
-      <div class="opts" id="opts">${S.perm.map((o, k) => `<button class="opt" data-k="${k}"><span class="l">(${"ABCD"[k]})</span>${esc(q.ch[o])}</button>`).join("")}</div>
+      <div class="opts" id="opts">${S.perm.map((o, k) => `<button class="opt" data-k="${k}"><span class="l">(${"ABCD"[k]})</span><span class="t">${esc(q.ch[o])}</span></button>`).join("")}</div>
       <button class="skip" id="skip" type="button">分からない</button>`;
   }
   const before = S.solved || 0, total = S.list.length + before;
@@ -1675,8 +1676,12 @@ function check(gaveUp, pick) {
     const skipped = pick === -1, orig = skipped ? -1 : S.perm[pick];
     g = skipped ? SKIP : q.ch[orig]; ok = orig === q.ans;
     document.querySelectorAll("#opts .opt").forEach(b => {
-      const k = +b.dataset.k, o = S.perm[k]; b.disabled = true;
-      if (o === q.ans) b.classList.add("right"); else if (k === pick) b.classList.add("wrong");
+      const k = +b.dataset.k, o = S.perm[k];
+      // ボタンの中の文字は選べないので、答えたあとはただの枠に置き換えてコピーできるようにする
+      const d = document.createElement("div");
+      d.className = "opt done" + (o === q.ans ? " right" : k === pick ? " wrong" : "");
+      d.innerHTML = b.innerHTML;
+      b.replaceWith(d);
     });
     const sk = document.getElementById("skip"); if (sk) { sk.disabled = true; if (skipped) sk.classList.add("on"); }
   } else {
