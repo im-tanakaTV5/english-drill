@@ -274,6 +274,19 @@ button.opt:hover{border-color:var(--mark)}
 .taphint[hidden]{display:none}
 .grade{display:grid;grid-template-columns:1fr 1fr;gap:10px;width:100%}
 .grade .btn{padding:14px 8px;font-size:16px;font-weight:700;white-space:nowrap}
+.jump{display:flex;flex-wrap:wrap;gap:6px}
+.jump .btn{font-size:13px;padding:6px 10px;text-align:left}
+.slist{display:grid;gap:8px;scroll-margin-top:12px}
+.slist h2{font-size:17px}
+.slist ol{margin:0;padding:0;list-style:none;counter-reset:q;border-top:1px solid var(--line)}
+.slist li{counter-increment:q;position:relative;padding:12px 4px 12px 2.6em;border-bottom:1px solid var(--line);display:grid;gap:6px}
+.slist li::before{content:counter(q);position:absolute;left:4px;top:15px;font-family:var(--f-num);font-size:13px;color:var(--muted)}
+.slist .se{font-family:var(--f-text);font-size:18px;line-height:1.7;overflow-wrap:anywhere}
+.slist .gap{display:inline-block;min-width:4em;border-bottom:2px solid var(--ink);margin:0 4px}
+.slist summary{cursor:pointer;color:var(--mark);font-size:13px;padding:4px 0}
+.slist details p{font-size:14px;margin-top:6px}
+.sopts{display:flex;flex-wrap:wrap;gap:2px 16px;font-family:var(--f-text);font-size:16px}
+.sopts .right{color:var(--ok);font-weight:600}
 .cardnav{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .cardnav .btn{padding:10px 8px}
 .cardnav .btn:disabled{opacity:.35;cursor:default}
@@ -1093,6 +1106,7 @@ function route() {
   const u = hashUnit();
   if (id === "review") startReview();
   else if (id === "weak") startWeak();
+  else if (id === LISTID) sentences();
   else if (u && id.endsWith("/cont")) startCont(u);
   else if (u) startUnit(u);
   else home();
@@ -1123,7 +1137,7 @@ async function loadTgram() {
     if (!r.ok) { if (r.status === 404 && TG.state !== "ready") TG.state = "empty"; return; }
     const j = await r.json();
     if (JSON.stringify(j) === JSON.stringify(LS.get("tgram", null))) return;
-    LS.set("tgram", j); setTgram(j);
+    LS.set("tgram", j); setTgram(j); return true;
   } catch (e) {}
 }
 /* TOEIC単語も本のフレーズを写したものなので、同じく非公開の tvocab/questions.json から読む。中身が入るまでタブは出さない */
@@ -1415,6 +1429,27 @@ function bindSync() {
   const dl = document.getElementById("tokDel");
   if (dl) dl.onclick = () => { LS.del("token"); SYNC.state = "off"; home(); };
 }
+/* TOEIC文法の問題文をまとめて見る画面（#sentences）。答えは押すまで出さない。見るだけなので記録には残らない */
+const LISTID = "sentences";
+function sentences() {
+  setMode("tgrammar");
+  const units = DATA.filter(u => u.d === "tgrammar");
+  if (!units.length) { home(); return; }
+  stopGram(); S = null; clearInterval(tick); sendNow();
+  const name = u => `${esc(u.title)}${u.sl ? `（${esc(u.sl)}）` : ""}`;
+  app.innerHTML = `
+    <div class="top"><a href="#" id="back">← 一覧</a></div>
+    <div style="display:grid;gap:6px"><div class="eyebrow">TOEIC文法</div><h1 style="font-size:26px">問題文の一覧</h1>
+      <p class="saved">全${units.reduce((n, u) => n + u.qs.length, 0)}問。「選択肢と答え」を押すと、正解・訳・理由が出ます。</p></div>
+    <nav class="jump" aria-label="単元へ移動">${units.map(u => `<button class="btn" type="button" data-to="s-${u.id}">${unitNo(u)} ${name(u)}</button>`).join("")}</nav>
+    ${units.map(u => `<section class="slist" id="s-${u.id}"><h2>${unitNo(u)} ${name(u)}</h2>
+      <ol>${u.qs.map(q => `<li><p class="se">${enHtml(q.en, GAP)}</p>
+        <details><summary>選択肢と答え</summary>
+          <div class="sopts">${q.ch.map((c, i) => `<span class="${i === q.ans ? "right" : ""}">(${"ABCD"[i]}) ${esc(c)}${i === q.ans ? " ✓" : ""}</span>`).join("")}</div>
+          <p>${esc(q.ja)}</p><p class="saved">${esc(q.ex)}</p></details></li>`).join("")}</ol></section>`).join("")}`;
+  document.getElementById("back").onclick = e => { e.preventDefault(); location.hash = ""; home(); };
+  document.querySelectorAll(".jump .btn").forEach(b => b.onclick = () => document.getElementById(b.dataset.to).scrollIntoView());
+}
 function home() {
   stopGram(); S = null; clearInterval(tick); sendNow();
   const I = INTRO[MODE], units = DATA.filter(u => u.d === MODE);
@@ -1429,6 +1464,7 @@ function home() {
       <div class="eyebrow">${esc(I.eyebrow)}</div>
       <h1 style="font-size:30px">${esc(I.h1)}</h1>
       <p class="lead">${esc(I.lead)}</p>
+      ${MODE === "tgrammar" && units.length ? `<div><a class="btn" href="#${LISTID}" style="text-decoration:none">問題文をまとめて見る</a></div>` : ""}
     </div>
     ${contPanel()}
     <section class="review" id="review">${reviewPanel()}</section>
@@ -1523,8 +1559,10 @@ const bookNo = q => q.id[0] === "t" ? `<span class="bookno">本の${+q.id.slice(
 function renderQ() {
   clearInterval(tick);
   const {u, qi} = S.list[S.pos], q = u.qs[qi];
-  S.q = q; S.phase = "answer"; S.built = []; S.qStart = Date.now();
-  S.perm = q.t === "choice" && S.mode !== "learn" ? shuffle([0, 1, 2, 3]) : [0, 1, 2, 3];
+  // 前の問題を見に戻っている間は時間を数えず、戻ってきたら続きから数える
+  S.q = q; S.phase = "answer"; S.built = []; S.qStart = Date.now() - ((S.spent || {})[S.pos] || 0);
+  S.perms = S.perms || {};
+  S.perm = S.perms[S.pos] = S.perms[S.pos] || (q.t === "choice" && S.mode !== "learn" ? shuffle([0, 1, 2, 3]) : [0, 1, 2, 3]);
   if (q.t === "order") {
     const toks = orderTokens(q);
     let sh = shuffle(toks.map((t, i) => ({t, i})));
@@ -1597,11 +1635,13 @@ function renderQ() {
         <span class="spacer"></span><span class="kbd">Enterでも答え合わせ</span>`}
       </div>
     </section>
-    ${q.t === "card" ? `<div class="cardnav"><button class="btn" id="prev"${S.pos ? "" : " disabled"}>← 前へ</button><button class="btn" id="fwd" disabled>次へ →</button></div>` : ""}`;
+    ${q.t === "card" ? `<div class="cardnav"><button class="btn" id="prev"${S.pos ? "" : " disabled"}>← 前へ</button><button class="btn" id="fwd" disabled>次へ →</button></div>` : canPrev() ? `<div class="prevq"><button class="btn" id="prevq" type="button">← 前の問題</button></div>` : ""}`;
   document.getElementById("back").onclick = e => { e.preventDefault(); location.hash = ""; home(); };
   const tc = document.getElementById("tocont");
   // 履歴を増やさない（増やすと、ブラウザの「戻る」が一覧でなく1問目の画面になる）
   if (tc) tc.onclick = () => location.replace("#" + u.id + "/cont");
+  const pq = document.getElementById("prevq");
+  if (pq) pq.onclick = prevQ;
   const ut = document.getElementById("unittag");
   if (ut) ut.onclick = () => { LS.set("showUnit", !LS.get("showUnit", false)); ut.innerHTML = unitTagIn(u); };
   if (q.t === "card") { setupCard(q); return; }
@@ -1610,9 +1650,10 @@ function renderQ() {
     document.getElementById("skip").onclick = () => check(false, -1);
     const gs = document.getElementById("gramsay");
     if (gs) gs.onclick = () => { gs.blur(); speakGram(gs); };
-    autoTau();
     const ae = document.getElementById("annen");
     if (ae) ae.onclick = e => annTap(e.target);
+    if (S.res[S.pos]) { showPast(); return; }
+    autoTau();
     const clock = document.getElementById("clock");
     tick = setInterval(() => {
       const s = Math.floor((Date.now() - S.qStart) / 1000);
@@ -1636,6 +1677,23 @@ function renderQ() {
   } else {
     try { document.getElementById("ans").focus({preventScroll: true}); } catch (e) {}
   }
+}
+
+/* TOEIC文法：答え終わった前の問題を、答えたときの画面のまま見直す。解き直しにはしないので、記録も復習の予定も変わらない */
+const canPrev = () => S.drill === "tgrammar" && S.pos > 0 && !!S.res[S.pos - 1];
+function prevQ() {
+  if (!canPrev()) return;
+  stopGram();
+  if (S.phase === "answer") { S.spent = S.spent || {}; S.spent[S.pos] = Date.now() - S.qStart; }
+  S.pos--; renderQ(); window.scrollTo(0, 0);
+}
+function showPast() {
+  const q = S.q, r = S.res[S.pos];
+  S.phase = "checked";
+  markOpts(r.given === SKIP ? -1 : S.perm.findIndex(o => q.ch[o] === r.given));
+  const c = document.getElementById("clock");
+  if (c) c.textContent = `${r.secs}秒 / 目安${limitOf(q.id)}秒`;
+  showFb(r, false);
 }
 
 function drawBuilt() {
@@ -1707,6 +1765,17 @@ function annTap(el) {
   box.innerHTML = `<div class="wline">${head}</div><div class="wline">${roleLine}</div>`;
   box.hidden = false;
 }
+function markOpts(pick) {
+  document.querySelectorAll("#opts .opt").forEach(b => {
+    const k = +b.dataset.k, o = S.perm[k];
+    // ボタンの中の文字は選べないので、答えたあとはただの枠に置き換えてコピーできるようにする
+    const d = document.createElement("div");
+    d.className = "opt done" + (o === S.q.ans ? " right" : k === pick ? " wrong" : "");
+    d.innerHTML = b.innerHTML;
+    b.replaceWith(d);
+  });
+  const sk = document.getElementById("skip"); if (sk) { sk.disabled = true; if (pick === -1) sk.classList.add("on"); }
+}
 function check(gaveUp, pick) {
   if (S.phase !== "answer") return;
   const q = S.q;
@@ -1715,15 +1784,7 @@ function check(gaveUp, pick) {
     clearInterval(tick);
     const skipped = pick === -1, orig = skipped ? -1 : S.perm[pick];
     g = skipped ? SKIP : q.ch[orig]; ok = orig === q.ans;
-    document.querySelectorAll("#opts .opt").forEach(b => {
-      const k = +b.dataset.k, o = S.perm[k];
-      // ボタンの中の文字は選べないので、答えたあとはただの枠に置き換えてコピーできるようにする
-      const d = document.createElement("div");
-      d.className = "opt done" + (o === q.ans ? " right" : k === pick ? " wrong" : "");
-      d.innerHTML = b.innerHTML;
-      b.replaceWith(d);
-    });
-    const sk = document.getElementById("skip"); if (sk) { sk.disabled = true; if (skipped) sk.classList.add("on"); }
+    markOpts(pick);
   } else {
     g = given();
     if (!gaveUp && !g.trim()) { const el = document.getElementById("ans"); if (el) el.focus(); return; }
@@ -1737,14 +1798,18 @@ function check(gaveUp, pick) {
   S.res[S.pos] = {ok, given: gaveUp ? "" : g, self: false, secs, counted, prev};
   keep();
   S.phase = "checked";
-  const fb = document.getElementById("fb");
+  showFb(S.res[S.pos], gaveUp);
+}
+// 答え合わせの欄：正誤・訳・理由と「次へ」
+function showFb({ok, given: g, secs, counted}, gaveUp) {
+  const q = S.q, fb = document.getElementById("fb");
   // 答えたら、正解でも間違いでも問題文のすぐ下に訳を出す
   if (q.t === "choice" && q.ja) {
     const en = document.querySelector("#card .en");
     if (en) en.insertAdjacentHTML("afterend", `<p class="jaafter">${esc(q.ja)}</p>`);
   }
   const others = q.t === "choice" ? [] : q.a.slice(1);
-  const nextLine = counted ? `<span class="alt">次の復習：${md(SRS.map[q.id].due)}</span>` : "";
+  const nextLine = counted && SRS.map[q.id] ? `<span class="alt">次の復習：${md(SRS.map[q.id].due)}</span>` : "";
   fb.innerHTML = `<div class="fb ${ok ? "ok" : "ng"}">
       <span class="v">${ok ? (S.mode === "review" ? "正解（覚えていた）" : "正解") : gaveUp ? "答え" : g === SKIP ? (S.mode === "review" ? "分からない（忘れていた）" : "分からない") : (S.mode === "review" ? "ちがいます（忘れていた）" : "ちがいます")}${q.t === "choice" ? `<span class="num" style="font-weight:400;margin-left:10px;font-size:13px">${secs}秒</span>` : ""}</span>
       ${!ok && q.t !== "choice" ? `<span class="ans">${esc(q.a[0])}</span>` : ""}
@@ -1967,11 +2032,11 @@ function result() {
 
 route();
 audioInit().then(() => { if (!S) { audioBoxRefresh(); tauBoxRefresh(); pauBoxRefresh(); } });
-loadTgram().then(() => { if (!S && MODE === "tgrammar" && !hashUnit()) home(); else if (!S && hashUnit()) route(); });
+loadTgram().then(changed => { if (S) return; if (location.hash === "#" + LISTID) { if (changed) route(); } else if (hashUnit()) route(); else if (MODE === "tgrammar") home(); });
 loadTvocab().then(changed => { if (changed && !S) route(); });
 loadSrs().then(() => {
   if ((location.hash === "#review" && (!S || S.mode !== "review")) || (location.hash === "#weak" && !S)) route();
-  else if (!S) home();
+  else if (!S && !document.querySelector(".slist")) home();
 });
 </script>
 </body>
