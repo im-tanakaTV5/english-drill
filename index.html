@@ -115,7 +115,8 @@ button.opt:hover{border-color:var(--mark)}
 .fb.ng .v{color:var(--ng)}
 .fb .ans{font-family:var(--f-text);font-size:18px}
 .fb .alt{font-size:13px;color:var(--muted)}
-.fb .ex{font-size:14px}
+.fb .ex{font-size:14px;line-height:1.8}
+.ex{white-space:pre-line}
 .fb .self{justify-self:start;font-size:13px;padding:4px 12px}
 
 /* 結果 */
@@ -285,6 +286,7 @@ button.opt:hover{border-color:var(--mark)}
 .slist .gap{display:inline-block;min-width:4em;border-bottom:2px solid var(--ink);margin:0 4px}
 .slist summary{cursor:pointer;color:var(--mark);font-size:13px;padding:4px 0}
 .slist details p{font-size:14px;margin-top:6px}
+.slist .ex{line-height:1.8}
 .sopts{display:flex;flex-wrap:wrap;gap:2px 16px;font-family:var(--f-text);font-size:16px}
 .sopts .right{color:var(--ok);font-weight:600}
 .cardnav{display:grid;grid-template-columns:1fr 1fr;gap:10px}
@@ -1087,6 +1089,16 @@ function enHtml(en, inner) {
   const [a, b] = en.split(BLANK);
   return `${esc(a)}${inner}${esc(b)}`;
 }
+/* 解説。**太字** と改行を使える。解説の (A)〜(D) は本の並びなので、選択肢が並べ替わる復習では画面の記号に直す。
+   選択肢を出さない所（perm なし）では、記号の横にその語を添える */
+function exHtml(q, perm) {
+  let t = q.ex;
+  if (q.t === "choice" && q.id[0] === "t") t = t.replace(/\(([A-D])\)( ?)(?=([a-z]*))/g, (_, l, sp, w) => {
+    const i = "ABCD".indexOf(l);
+    return perm ? `(${"ABCD"[perm.indexOf(i)]})${sp}` : `(${l})${w === q.ch[i] ? sp : ` ${q.ch[i]} `}`;
+  });
+  return esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+}
 function shuffle(a) {
   const b = a.slice();
   for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; }
@@ -1446,7 +1458,7 @@ function sentences() {
       <ol>${u.qs.map(q => `<li><p class="se">${enHtml(q.en, GAP)}</p>
         <details><summary>選択肢と答え</summary>
           <div class="sopts">${q.ch.map((c, i) => `<span class="${i === q.ans ? "right" : ""}">(${"ABCD"[i]}) ${esc(c)}${i === q.ans ? " ✓" : ""}</span>`).join("")}</div>
-          <p>${esc(q.ja)}</p><p class="saved">${esc(q.ex)}</p></details></li>`).join("")}</ol></section>`).join("")}`;
+          <p>${esc(q.ja)}</p><p class="ex">${exHtml(q, [0, 1, 2, 3])}</p></details></li>`).join("")}</ol></section>`).join("")}`;
   document.getElementById("back").onclick = e => { e.preventDefault(); location.hash = ""; home(); };
   document.querySelectorAll(".jump .btn").forEach(b => b.onclick = () => document.getElementById(b.dataset.to).scrollIntoView());
 }
@@ -1816,7 +1828,7 @@ function showFb({ok, given: g, secs, counted}, gaveUp) {
       ${others.length && q.t === "write" ? `<span class="alt">ほかの正解：${others.map(esc).join(" ／ ")}</span>` : ""}
       ${!ok && q.t === "form" && others.length ? `<span class="alt">${others.map(esc).join("・")} でも正解</span>` : ""}
       ${q.t === "choice" && g === SKIP ? `<span class="alt">答え：(${"ABCD"[S.perm.indexOf(q.ans)]}) ${esc(q.ch[q.ans])}</span>` : ""}
-      <span class="ex">${esc(q.ex)}</span>
+      <span class="ex">${exHtml(q, S.perm)}</span>
       <span id="nextdue">${nextLine}</span>
       ${!ok && !gaveUp && q.t === "write" ? `<button class="btn self" id="self">書き方が違うだけで合っていた</button>` : ""}
     </div>`;
@@ -2008,7 +2020,7 @@ function result() {
       <div class="m"><span class="q">${bookNo(q)}${q.en ? `<span class="e">${esc(q.en)}</span>　` : ""}<span style="color:var(--muted);font-size:13px">${esc(q.ja)}</span></span>
         <span class="you">あなたの答え：${esc(r(p).given || "（答えを見た）")}</span>
         <span class="right">正解：${esc(answerText(q))}</span>
-        <span class="ex">${esc(q.ex)}</span></div>`; }).join("")}</section>` : ""}
+        <span class="ex">${exHtml(q)}</span></div>`; }).join("")}</section>` : ""}
     <section class="copybox">
       <b style="font-size:14px">自動保存ができなかったときは、この結果をチャットに貼ってください</b>
       <textarea id="out" readonly aria-label="結果のテキスト">${esc(lines.join("\n"))}</textarea>
