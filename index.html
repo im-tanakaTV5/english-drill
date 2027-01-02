@@ -1086,11 +1086,14 @@ function orderTokens(q) {
 
 let S = null, tick = null;
 
+// #単元 は1問目から、#単元/cont は続きから
+const hashUnit = () => DATA.find(x => x.id === location.hash.slice(1).replace(/\/cont$/, ""));
 function route() {
   const id = location.hash.slice(1);
-  const u = DATA.find(x => x.id === id);
+  const u = hashUnit();
   if (id === "review") startReview();
   else if (id === "weak") startWeak();
+  else if (u && id.endsWith("/cont")) startCont(u);
   else if (u) startUnit(u);
   else home();
   window.scrollTo(0, 0);
@@ -1159,7 +1162,7 @@ function gramPos() {
   const solved = u => u.qs.filter(q => SRS.map[q.id]).length;
   const doneN = a.filter(u => solved(u) === u.qs.length).length;
   const next = a.find(u => solved(u) < u.qs.length);
-  return {total: a.length, doneN, next, nextSolved: next ? solved(next) : 0};
+  return {total: a.length, doneN, next};
 }
 function gramPosLine() {
   if (SRS.state === "loading" || !isGram(MODE)) return "";
@@ -1167,7 +1170,7 @@ function gramPosLine() {
   if (!p.next) return `<p class="saved">単元：全${p.total}単元のセットAを解き終えています。</p>`;
   const no = unitNo(p.next);
   return `<div class="posline"><span class="saved">単元：${p.doneN} / ${p.total} 単元おわり</span>
-    <a class="btn" href="#${p.next.id}" style="text-decoration:none">${p.nextSolved ? "続き" : "次"}は ${no}「${esc(p.next.title)}」</a></div>`;
+    <a class="btn" href="#${p.next.id}" style="text-decoration:none">次は ${no}「${esc(p.next.title)}」</a></div>`;
 }
 /* 単元の判定：単元（手を付けたセットの全問）の定着率が9割以上で完璧、8割以上で十分、それより下は不足。
    ただし、まだ1回しか解いていない問題がすべて定着に変われば判定が上がる場合は、回数が足りないだけなので「判定不能」にする */
@@ -1427,6 +1430,7 @@ function home() {
       <h1 style="font-size:30px">${esc(I.h1)}</h1>
       <p class="lead">${esc(I.lead)}</p>
     </div>
+    ${contPanel()}
     <section class="review" id="review">${reviewPanel()}</section>
     ${weakPanel()}
     ${progressPanel()}
@@ -1445,11 +1449,48 @@ function home() {
   audioBoxRefresh(); tauBoxRefresh(); pauBoxRefresh();
 }
 
-// 単元は、途中でやめたあとも必ず1問目から全問を出す（本人の指定）
-function startUnit(u) {
+/* TOEIC文法の「続きから」：1問答えるたびに、どこまで答えたかをこの端末に控える。単元を最後まで解くか、1問目から解き直して答えると入れ替わる */
+const contMap = () => LS.get("cont", {});
+function contOf(u) {
+  const c = u && u.d === "tgrammar" ? contMap()[u.id] : null;
+  return c && c.ids.join() === u.qs.map(q => q.id).join() && c.res.some(Boolean) ? c : null;
+}
+const contAt = c => c.ids.findIndex((_, i) => !c.res[i]);
+function keepCont() {
+  if (S.mode !== "learn" || S.drill !== "tgrammar") return;
+  const m = contMap();
+  m[S.unit.id] = {ids: S.unit.qs.map(q => q.id), day: today(), at: Date.now(), started: S.started, spent: Date.now() - S.clock0, scope: S.scope || "all",
+    res: S.list.map((_, i) => { const x = S.res[i]; return x ? {ok: x.ok, given: x.given, self: x.self, secs: x.secs, counted: x.counted, ...(x.old ? {old: true} : {})} : null; })};
+  LS.set("cont", m);
+  // 読み込み直しやブラウザの「進む」でも、1問目ではなく続きに戻れるように
+  history.replaceState(null, "", "#" + S.unit.id + "/cont");
+}
+function dropCont(u) { const m = contMap(); delete m[u.id]; LS.set("cont", m); }
+const contLabel = c => contAt(c) < 0 ? "結果を見る" : `続きから（${contAt(c) + 1}問目）`;
+function contPanel() {
+  if (MODE !== "tgrammar") return "";
+  const [u, c] = DATA.filter(x => x.d === MODE).map(x => [x, contOf(x)]).filter(x => x[1]).sort((a, b) => b[1].at - a[1].at)[0] || [];
+  if (!u) return "";
+  return `<section class="review" id="cont"><div class="revbody"><b>途中の単元があります</b>
+      <p class="saved">${unitNo(u)} ${esc(u.title)}${u.sl ? `（${esc(u.sl)}）` : ""}・${c.res.filter(Boolean).length} / ${c.ids.length}問 解答済み</p></div>
+    <a class="btn primary" href="#${u.id}/cont" style="text-decoration:none">${contLabel(c)}</a></section>`;
+}
+/* 同じ日の続きは同じ記録に足す。別の日の続きは、前の日の記録を動かさないよう、残りの問題だけを新しい記録にする */
+function startCont(u) {
+  const c = contOf(u);
+  if (!c) { location.hash = ""; home(); return; }
+  const at = contAt(c), same = c.day === today() || at < 0;
+  const res = [];
+  c.res.forEach((x, i) => { if (x) res[i] = same ? x : Object.assign({}, x, {old: true}); });
+  startUnit(u, {res, pos: at < 0 ? u.qs.length - 1 : at, scope: same ? c.scope : "cont",
+    started: same ? c.started : Date.now(), clock0: Date.now() - (same ? c.spent : 0)}, at < 0);
+}
+
+// 単元を開くと、途中でやめたあとでも必ず1問目から全問を出す（本人の指定）。続きは「続きから」を押したときだけ
+function startUnit(u, from, toResult) {
   setMode(u.d);
-  S = {mode: "learn", drill: u.d, title: u.title + (u.sl ? `（${u.sl}）` : ""), lv: u.lv, unit: u, list: u.qs.map((q, i) => ({u, qi: i})), pos: 0, res: [], started: Date.now()};
-  renderQ();
+  S = {mode: "learn", drill: u.d, title: u.title + (u.sl ? `（${u.sl}）` : ""), lv: u.lv, unit: u, list: u.qs.map((q, i) => ({u, qi: i})), pos: 0, res: [], started: Date.now(), clock0: Date.now(), ...from};
+  if (toResult) result(); else renderQ();
 }
 function startReview() {
   if (SRS.state === "loading") { home(); return; }
@@ -1530,6 +1571,7 @@ function renderQ() {
       <button class="skip" id="skip" type="button">分からない</button>`;
   }
   const total = S.list.length;
+  const cont = S.mode === "learn" && !S.res.length ? contOf(S.unit) : null;
   const gramRev = S.mode === "review" && isGram(u.d);
   const sub = !gramRev && (S.mode === "review" || S.mode === "weak") ? `<span class="tag">${esc(u.title)}</span>` : "";
   app.innerHTML = `
@@ -1541,6 +1583,7 @@ function renderQ() {
     <div style="display:grid;gap:8px">
       <h1>${esc(S.title)}</h1>
       <div class="track"><i style="width:${S.res.length / total * 100}%"></i></div>
+      ${cont ? `<div><button class="btn" id="tocont" type="button">前回の${contLabel(cont)}</button></div>` : ""}
     </div>
     <details class="point"><summary>${isCard(u.d) ? "このグループのポイントを見る" : S.mode === "review" ? "この問題の単元のポイントを見る" : "この単元のポイントを見る"}</summary><p>${esc(u.point)}</p></details>
     <section class="card" id="card">
@@ -1556,6 +1599,9 @@ function renderQ() {
     </section>
     ${q.t === "card" ? `<div class="cardnav"><button class="btn" id="prev"${S.pos ? "" : " disabled"}>← 前へ</button><button class="btn" id="fwd" disabled>次へ →</button></div>` : ""}`;
   document.getElementById("back").onclick = e => { e.preventDefault(); location.hash = ""; home(); };
+  const tc = document.getElementById("tocont");
+  // 履歴を増やさない（増やすと、ブラウザの「戻る」が一覧でなく1問目の画面になる）
+  if (tc) tc.onclick = () => location.replace("#" + u.id + "/cont");
   const ut = document.getElementById("unittag");
   if (ut) ut.onclick = () => { LS.set("showUnit", !LS.get("showUnit", false)); ut.innerHTML = unitTagIn(u); };
   if (q.t === "card") { setupCard(q); return; }
@@ -1814,7 +1860,7 @@ document.addEventListener("keydown", e => {
 const attFile = () => `${new Date(S.started).toISOString().replace(/[:.]/g, "-")}_${DRILL[S.drill]}.json`;
 function makeRec(done) {
   const {list, res, mode} = S;
-  const pos = list.map((_, p) => p).filter(p => done || res[p]);
+  const pos = list.map((_, p) => p).filter(p => (done || res[p]) && !(res[p] && res[p].old));
   const r = p => res[p] || {ok: false, given: "", self: false, secs: 0};
   const qAt = p => list[p].u.qs[list[p].qi];
   const byKind = {};
@@ -1823,15 +1869,15 @@ function makeRec(done) {
   const now = new Date();
   return {
     v: 3, drill: DRILL[S.drill], unit: S.unit ? S.unit.id : S.lv === "苦手" ? "weak" : "review", unitNo: S.unit ? unitNo(S.unit) : "--", title: S.title,
-    scope: mode === "learn" ? "all" : mode, at: now.toISOString(), local: `${localDate(now)} ${pad(now.getHours())}:${pad(now.getMinutes())}`,
-    ...(done ? {} : {partial: true, planned: list.length}),
-    correct: pos.filter(p => r(p).ok).length, total: pos.length, totalSecs: Math.round((Date.now() - S.started) / 1000),
+    scope: mode === "learn" ? S.scope || "all" : mode, at: now.toISOString(), local: `${localDate(now)} ${pad(now.getHours())}:${pad(now.getMinutes())}`,
+    ...(done ? {} : {partial: true, planned: list.length - res.filter(x => x && x.old).length}),
+    correct: pos.filter(p => r(p).ok).length, total: pos.length, totalSecs: Math.round((Date.now() - (S.clock0 || S.started)) / 1000),
     byKind, choiceAvgSecs: ch.length ? Math.round(ch.reduce((s, p) => s + r(p).secs, 0) / ch.length) : null,
     items: pos.map(p => { const q = qAt(p), x = r(p); return {id: q.id, t: q.t, ok: x.ok, self: x.self, secs: x.secs, srs: !!x.counted, ...(x.given === SKIP ? {skip: true} : {}), ...(x.ok ? {} : {given: x.given})}; })
   };
 }
 // 1問答えるたびに呼ぶ。途中でやめても、そこまでの答えが残る
-function keep() { queueAtt(attFile(), makeRec(false)); sendSoon(); }
+function keep() { queueAtt(attFile(), makeRec(false)); keepCont(); sendSoon(); }
 
 async function save(rec, el) {
   clearTimeout(sendTimer); sendTimer = null;
@@ -1915,12 +1961,13 @@ function result() {
     try { navigator.clipboard.writeText(ta.value).then(() => { msg.textContent = "コピーしました"; }, fallback); } catch (e) { fallback(); }
   };
   window.scrollTo(0, 0);
+  if (mode === "learn") dropCont(S.unit);
   save(makeRec(true), document.getElementById("saved")).then(() => flushTime(false));
 }
 
 route();
 audioInit().then(() => { if (!S) { audioBoxRefresh(); tauBoxRefresh(); pauBoxRefresh(); } });
-loadTgram().then(() => { if (!S && MODE === "tgrammar") home(); else if (!S && DATA.find(x => x.id === location.hash.slice(1))) route(); });
+loadTgram().then(() => { if (!S && MODE === "tgrammar" && !hashUnit()) home(); else if (!S && hashUnit()) route(); });
 loadTvocab().then(changed => { if (changed && !S) route(); });
 loadSrs().then(() => {
   if ((location.hash === "#review" && (!S || S.mode !== "review")) || (location.hash === "#weak" && !S)) route();
